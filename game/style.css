@@ -1,0 +1,202 @@
+/* EMBER SKY — Ring Runner. 1960s airline-poster art direction: cream
+   placards, ink borders, brick-red rules, a serif masthead. Fonts are
+   embedded locally so the game is fully offline. */
+@font-face {
+  font-family: "Montserrat";
+  src: url("fonts/montserrat-400.ttf") format("truetype");
+  font-weight: 400;
+}
+@font-face {
+  font-family: "Montserrat";
+  src: url("fonts/montserrat-700.ttf") format("truetype");
+  font-weight: 700;
+}
+@font-face {
+  font-family: "Playfair Display";
+  src: url("fonts/playfair-900.ttf") format("truetype");
+  font-weight: 900;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: #2e2a33; overflow: hidden; }
+body {
+  font-family: "Montserrat", "Segoe UI", sans-serif;
+  display: grid;
+  place-items: center;
+  color: #1e2430;
+}
+#stage {
+  position: relative;
+  width: min(100vw, calc(100vh * 1.6));
+  aspect-ratio: 1280 / 800;
+  box-shadow: 0 0 70px rgba(0, 0, 0, 0.55);
+}
+canvas { width: 100%; height: 100%; display: block; }
+.hidden { display: none !important; }
+
+.overlay { position: absolute; inset: 0; pointer-events: none; }
+.overlay button { pointer-events: auto; }
+.overlay.center { display: grid; place-items: center; background: rgba(35, 32, 42, 0.45); }
+.overlay.right { display: grid; place-items: center end; padding-right: 44px; }
+
+.kicker {
+  font-size: clamp(10px, 1.15vw, 15px);
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  color: #1e2430;
+  border-bottom: 3px double #1e2430;
+  padding-bottom: 7px;
+  width: fit-content;
+}
+
+/* ---- title masthead ---- */
+.title-block { position: absolute; top: 4.5%; left: 4%; max-width: 64%; }
+.title-block h1 {
+  font-family: "Playfair Display", Georgia, serif;
+  font-weight: 900;
+  font-size: clamp(56px, 8.8vw, 122px);
+  line-height: 0.98;
+  letter-spacing: 0.005em;
+  color: #1e2430;
+  text-shadow: 4px 4px 0 rgba(243, 236, 220, 0.85);
+}
+.subtitle {
+  font-size: clamp(20px, 3vw, 40px);
+  font-weight: 700;
+  letter-spacing: 0.58em;
+  color: #c8502e;
+  margin: 4px 0 16px 4px;
+  text-shadow: 3px 3px 0 rgba(243, 236, 220, 0.95);
+}
+.brief {
+  max-width: 540px;
+  font-size: clamp(13px, 1.45vw, 19px);
+  line-height: 1.5;
+  background: rgba(243, 236, 220, 0.96);
+  border: 2px solid #1e2430;
+  border-top: 7px solid #c8502e;
+  padding: 13px 17px;
+}
+.brief strong { color: #c8502e; }
+
+.title-bar {
+  position: absolute;
+  left: 4%; right: 4%; bottom: 4%;
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.difficulty { display: flex; gap: 10px; }
+button {
+  font-family: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  border: 2px solid #1e2430;
+  background: rgba(243, 236, 220, 0.96);
+  color: #1e2430;
+  padding: 12px 20px;
+  font-size: clamp(14px, 1.5vw, 20px);
+  letter-spacing: 0.08em;
+  transition: transform 0.08s ease, background 0.12s ease;
+}
+button:hover { transform: translateY(-2px); background: #fffaf0; }
+button small { opacity: 0.6; font-size: 0.72em; margin-left: 6px; }
+.diff-btn { text-align: left; line-height: 1.15; }
+.diff-btn span {
+  display: inline-grid; place-items: center;
+  width: 26px; height: 26px; margin-right: 9px;
+  border: 2px solid #1e2430;
+  color: #1e2430; font-size: 15px;
+  vertical-align: -4px;
+}
+.diff-btn small { display: block; margin: 3px 0 0 35px; font-weight: 400; letter-spacing: 0.02em; }
+.diff-btn.selected { background: #c8502e; color: #f3ecdc; }
+.diff-btn.selected span { background: #f3ecdc; color: #c8502e; border-color: #f3ecdc; }
+#start-btn {
+  background: #c8502e;
+  color: #f3ecdc;
+  font-size: clamp(18px, 2vw, 27px);
+  padding: 12px 34px;
+  box-shadow: 6px 6px 0 rgba(30, 36, 48, 0.85);
+}
+#start-btn:hover { background: #d45a34; }
+.controls-line {
+  flex-basis: 100%;
+  font-size: clamp(11px, 1.2vw, 16px);
+  color: #1e2430;
+  background: rgba(243, 236, 220, 0.94);
+  border: 2px solid #1e2430;
+  padding: 8px 14px;
+  width: fit-content;
+}
+.controls-line b { color: #c8502e; }
+
+/* ---- cards (pause / help / result) ---- */
+.card {
+  background: rgba(243, 236, 220, 0.97);
+  border: 2px solid #1e2430;
+  border-top: 9px solid #c8502e;
+  padding: 30px 36px;
+  width: min(430px, 88%);
+  display: grid;
+  gap: 14px;
+  box-shadow: 10px 10px 0 rgba(30, 36, 48, 0.55);
+}
+.card.wide { width: min(680px, 92%); }
+.card h2 {
+  font-family: "Playfair Display", Georgia, serif;
+  font-weight: 900;
+  font-size: 42px;
+  letter-spacing: 0.04em;
+}
+.card p { line-height: 1.5; color: #3a3630; }
+.card button { width: 100%; }
+button.ghost { background: transparent; }
+.help-grid {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 9px 18px;
+  font-size: 15.5px;
+}
+.help-grid p:nth-child(odd) { color: #c8502e; font-weight: 700; }
+.help-grid b { color: #1e2430; }
+
+/* ---- result ---- */
+.result-card { width: min(460px, 90%); }
+.grade-row { display: flex; align-items: center; gap: 22px; }
+#grade-letter {
+  font-family: "Playfair Display", Georgia, serif;
+  font-weight: 900;
+  font-size: 122px;
+  line-height: 0.9;
+  color: #c8502e;
+}
+#result-reason { font-size: 24px; font-weight: 700; letter-spacing: 0.1em; }
+#result-score { font-size: 44px; font-weight: 700; color: #2e7f86; line-height: 1.05; }
+.result-sub { color: #6a6250; font-size: 15px; }
+#result-stats {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 7px 20px;
+  font-size: 16px;
+  border-top: 3px double #1e2430;
+  padding-top: 14px;
+}
+#result-stats dt { color: #6a6250; }
+#result-stats dd { font-weight: 700; text-align: right; }
+
+#auto-badge {
+  position: absolute;
+  top: 16.5%; left: 50%;
+  transform: translateX(-50%);
+  background: rgba(243, 236, 220, 0.96);
+  border: 2px solid #1e2430;
+  border-top: 6px solid #8a4a72;
+  color: #1e2430;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  font-size: 14px;
+  padding: 8px 18px;
+  pointer-events: none;
+}
