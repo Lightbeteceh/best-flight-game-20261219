@@ -113,7 +113,7 @@
     var f = slope > 6 ? 0.82 : (slope < -6 ? 1.1 : 0.97);
     var fog = depth < 700 ? 0 : depth < 1300 ? 0.16 : depth < 2000 ? 0.34 : depth < 2700 ? 0.55 : 0.74;
     if (fog === 0) return shade(base, f);
-    return mix(shade(base, f).indexOf('#') === 0 ? base : base, pal.sky[2], fog);
+    return mix(base, pal.sky[2], fog);
   }
 
   function drawTerrain(ctx, st, cam, pal) {
@@ -144,7 +144,7 @@
         poly(ctx, [a.p, c2.p, d2.p], terrainColor(pal, hAvg, -slope, depths[rr]));
         /* printed wave marks on open water */
         if (hAvg < 1.6 && depths[rr] < 1500) {
-          var hash = Math.abs(Math.sin(a.w.x * 0.37 + a.w.z * 0.91)) ;
+          var hash = Math.abs(Math.sin(a.w.x * 0.37 + a.w.z * 0.91));
           if (hash > 0.86) {
             ctx.strokeStyle = 'rgba(243,236,220,0.55)';
             ctx.lineWidth = Math.max(1, a.p.s * 1.6);
@@ -702,11 +702,7 @@
     var ringOrder = st.course.rings.slice().sort(function (a, b) {
       return Math.abs(b.z - st.pos.z) - Math.abs(a.z - st.pos.z);
     });
-    var activeCenter = null;
-    ringOrder.forEach(function (ring) {
-      var c = drawRing(ctx, st, cam, ring);
-      if (ring.index === st.nextRing) activeCenter = c;
-    });
+    ringOrder.forEach(function (ring) { drawRing(ctx, st, cam, ring); });
     drawClouds(ctx, st, cam, pal);
     /* rival ace */
     if (st.rivalS > 30) {
