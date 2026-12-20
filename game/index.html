@@ -4,84 +4,78 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EMBER SKY — Ring Runner</title>
-<meta name="description" content="A complete offline flight game: chase twelve target rings over island terrain at sunset, beat the rival ace, and land on Runway 18.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main id="stage">
-  <canvas id="game" width="1280" height="800" aria-label="Ember Sky flight game canvas"></canvas>
+  <canvas id="game" width="1280" height="800"></canvas>
 
-  <!-- Title / briefing overlay (the demo flight runs behind it) -->
-  <section id="title-screen" class="overlay">
-    <div class="title-block">
-      <p class="kicker">MAKE.FUN FLIGHT TRIALS · SEED <span id="seed-label">20261219</span></p>
-      <h1>EMBER&nbsp;SKY</h1>
-      <p class="subtitle">RING RUNNER</p>
-      <p class="brief">Thread <strong>12 target rings</strong> over the Ember Isles, grab energy
-      cells, outrun the <strong>rival ace</strong> — then put her down on
-      <strong>Runway 18</strong> before the clock dies.</p>
+  <section id="title" class="overlay">
+    <div class="masthead">
+      <p class="kicker">ISLAND AIR CLUB · EST. 1962 · COURSE No. 12</p>
+      <h1>EMBER SKY</h1>
+      <p class="subtitle">— RING RUNNER —</p>
     </div>
-    <div class="title-bar">
-      <div class="difficulty" role="group" aria-label="Difficulty">
-        <button data-diff="cadet" class="diff-btn"><span>1</span>CADET<small>noon · wide rings</small></button>
-        <button data-diff="ace" class="diff-btn selected"><span>2</span>ACE<small>sunset · the real course</small></button>
-        <button data-diff="storm" class="diff-btn"><span>3</span>STORM<small>dusk · rain · tight rings</small></button>
-      </div>
-      <button id="start-btn">▶&nbsp; TAKE OFF <small>Enter</small></button>
-      <p class="controls-line">
-        <b>Mouse</b> steer · <b>hold click / Shift</b> afterburner · <b>W/S</b> throttle ·
-        <b>←→↑↓ / A D</b> stick · <b>C</b> cockpit · <b>F</b> autopilot · <b>H</b> help
-      </p>
+    <div class="brief placard">
+      <p class="brief-head">FLIGHT BRIEF</p>
+      <p>Take off from Runway 09, thread <strong>12 striped gates</strong> over the
+      archipelago, sip the teal energy cells, outrun the rival ace — then put
+      her down on <strong>Runway 18</strong> before the clock dies.</p>
+      <p class="brief-seed">COURSE SEED <span id="seedLabel">20261219</span> · PRESS N FOR A NEW COURSE</p>
+    </div>
+    <div class="diff-row" role="group" aria-label="Difficulty">
+      <button class="diff selected" data-diff="cadet"><span>1 · CADET</span><small>Morning · wide gates · 2:50</small></button>
+      <button class="diff" data-diff="ace"><span>2 · ACE</span><small>Dusk · tighter gates · 2:32</small></button>
+      <button class="diff" data-diff="storm"><span>3 · STORM</span><small>Rain front · narrow gates · 2:18</small></button>
+    </div>
+    <button id="takeoff">TAKE OFF</button>
+    <p class="controls placard">MOUSE steer · HOLD CLICK / SHIFT afterburner · W/S throttle ·
+      C cockpit · F autopilot · H help · M mute · P pause</p>
+  </section>
+
+  <section id="help" class="overlay hidden">
+    <div class="card placard">
+      <p class="brief-head">PILOT'S NOTES</p>
+      <h2>How to fly</h2>
+      <table>
+        <tr><td>Mouse</td><td>Steer — bank and pitch follow the pointer</td></tr>
+        <tr><td>Hold click / Shift</td><td>Afterburner (drains the burner tank)</td></tr>
+        <tr><td>W / S</td><td>Throttle up / down</td></tr>
+        <tr><td>Arrows / A D</td><td>Stick, if you prefer keys</td></tr>
+        <tr><td>C</td><td>Cockpit / chase view</td></tr>
+        <tr><td>F</td><td>Autopilot assist (landing grade capped below S)</td></tr>
+        <tr><td>P / Esc</td><td>Pause</td></tr>
+        <tr><td>R</td><td>Restart the course</td></tr>
+        <tr><td>M</td><td>Mute</td></tr>
+        <tr><td>Touch</td><td>Drag to steer, second finger for afterburner</td></tr>
+      </table>
+      <p>Dead-centre through a gate is a <strong>PERFECT</strong>. Clipping the rim
+      scrapes the hull. Fly too slow with the nose up and she stalls. Energy
+      cells refill the afterburner. Grade S wants all 12 gates, a sound hull
+      and a greased landing — no autopilot.</p>
+      <button id="helpClose">BACK TO THE SKY</button>
     </div>
   </section>
 
-  <!-- Pause -->
-  <section id="pause-screen" class="overlay center hidden">
-    <div class="card">
-      <h2>PAUSED</h2>
-      <p>The Ember Isles wait for no one. Well — except now.</p>
-      <button id="resume-btn">▶ RESUME <small>P</small></button>
-      <button id="restart-btn" class="ghost">↻ RESTART RUN <small>R</small></button>
-      <button id="quit-btn" class="ghost">✕ BACK TO BRIEFING <small>Esc</small></button>
+  <section id="pause" class="overlay hidden">
+    <div class="card placard small">
+      <p class="brief-head">HOLDING PATTERN</p>
+      <h2>Paused</h2>
+      <button id="resume">RESUME</button>
+      <button id="restartPause" class="ghost">RESTART COURSE</button>
     </div>
   </section>
 
-  <!-- Help -->
-  <section id="help-screen" class="overlay center hidden">
-    <div class="card wide">
-      <h2>HOW TO FLY</h2>
-      <div class="help-grid">
-        <p><b>Take off</b></p><p>Hold <b>W</b> for full throttle. At ~140 kt pull <b>↑</b> (or mouse up) to lift off.</p>
-        <p><b>Rings</b></p><p>Fly through the glowing <b>orange ring</b>. Centre hits are <b>PERFECT</b> (+600, +5s). Clipping the rim damages the hull; missing costs 4 seconds.</p>
-        <p><b>Energy cells</b></p><p>Green diamonds between rings: +300 and +2s, off the racing line.</p>
-        <p><b>Afterburner</b></p><p><b>Shift</b> or hold the mouse button. Fast, loud, glorious — mind the next turn.</p>
-        <p><b>Stall &amp; terrain</b></p><p>Slow + nose-high = stall. The HUD screams before the ground does. Listen to it.</p>
-        <p><b>Landing</b></p><p>After ring 12, line up <b>Runway 18</b>, slow under 250 kt, wings level, gentle descent. Time, hull and beating the rival all pay bonus.</p>
-        <p><b>Keys</b></p><p><b>C</b> camera · <b>F</b> autopilot assist · <b>M</b> mute · <b>P</b> pause · <b>R</b> restart · <b>N</b> new seed (briefing)</p>
-      </div>
-      <button id="help-close">GOT IT <small>H</small></button>
+  <section id="result" class="overlay hidden">
+    <div class="card placard result-card">
+      <p class="brief-head" id="resultKicker">FLIGHT REPORT</p>
+      <div class="grade" id="gradeLetter">S</div>
+      <h2 id="resultTitle">Touchdown — Runway 18</h2>
+      <table id="resultTable"></table>
+      <button id="again">FLY AGAIN</button>
+      <button id="toTitle" class="ghost">BACK TO BRIEFING</button>
     </div>
   </section>
-
-  <!-- Mission result -->
-  <section id="result-screen" class="overlay right hidden">
-    <div class="card result-card">
-      <p class="kicker" id="result-kicker">MISSION COMPLETE</p>
-      <div class="grade-row">
-        <div id="grade-letter">S</div>
-        <div>
-          <p id="result-reason">TOUCHDOWN</p>
-          <p id="result-score">0</p>
-          <p class="result-sub" id="result-rival">Rival ace beaten</p>
-        </div>
-      </div>
-      <dl id="result-stats"></dl>
-      <button id="again-btn">▶ FLY AGAIN <small>Enter</small></button>
-      <button id="briefing-btn" class="ghost">BRIEFING <small>Esc</small></button>
-    </div>
-  </section>
-
-  <div id="auto-badge" class="hidden">AUTOPILOT ENGAGED · F TO TAKE OVER</div>
 </main>
 <script src="sim.js"></script>
 <script src="render.js"></script>

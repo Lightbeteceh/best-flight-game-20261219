@@ -1,202 +1,208 @@
-/* EMBER SKY — Ring Runner. 1960s airline-poster art direction: cream
-   placards, ink borders, brick-red rules, a serif masthead. Fonts are
-   embedded locally so the game is fully offline. */
+/* EMBER SKY — 1960s aviation-poster chrome. Flat colour, hard shadows,
+   sharp corners, cream placards, brick rules. No gradients, no glow. */
 @font-face {
-  font-family: "Montserrat";
-  src: url("fonts/montserrat-400.ttf") format("truetype");
+  font-family: 'Montserrat';
+  src: url('fonts/montserrat-400.ttf') format('truetype');
   font-weight: 400;
 }
 @font-face {
-  font-family: "Montserrat";
-  src: url("fonts/montserrat-700.ttf") format("truetype");
+  font-family: 'Montserrat';
+  src: url('fonts/montserrat-700.ttf') format('truetype');
   font-weight: 700;
 }
 @font-face {
-  font-family: "Playfair Display";
-  src: url("fonts/playfair-900.ttf") format("truetype");
+  font-family: 'Playfair Display';
+  src: url('fonts/playfair-900.ttf') format('truetype');
   font-weight: 900;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; background: #2e2a33; overflow: hidden; }
+html, body { height: 100%; }
 body {
-  font-family: "Montserrat", "Segoe UI", sans-serif;
-  display: grid;
-  place-items: center;
+  background: #232a36;
+  font-family: 'Montserrat', sans-serif;
   color: #1e2430;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
 #stage {
   position: relative;
   width: min(100vw, calc(100vh * 1.6));
-  aspect-ratio: 1280 / 800;
-  box-shadow: 0 0 70px rgba(0, 0, 0, 0.55);
+  aspect-ratio: 8 / 5;
 }
-canvas { width: 100%; height: 100%; display: block; }
+#game {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: #a8c3cf;
+  cursor: crosshair;
+}
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 3.2% 4%;
+  pointer-events: none;
+}
+.overlay button { pointer-events: auto; }
 .hidden { display: none !important; }
 
-.overlay { position: absolute; inset: 0; pointer-events: none; }
-.overlay button { pointer-events: auto; }
-.overlay.center { display: grid; place-items: center; background: rgba(35, 32, 42, 0.45); }
-.overlay.right { display: grid; place-items: center end; padding-right: 44px; }
-
-.kicker {
-  font-size: clamp(10px, 1.15vw, 15px);
-  font-weight: 700;
-  letter-spacing: 0.34em;
-  color: #1e2430;
-  border-bottom: 3px double #1e2430;
-  padding-bottom: 7px;
-  width: fit-content;
+.placard {
+  background: #f3ecdc;
+  border: 2.5px solid #1e2430;
+  box-shadow: 7px 7px 0 #1e2430;
+  position: relative;
+}
+.placard::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 6px;
+  background: #c8502e;
 }
 
-/* ---- title masthead ---- */
-.title-block { position: absolute; top: 4.5%; left: 4%; max-width: 64%; }
-.title-block h1 {
-  font-family: "Playfair Display", Georgia, serif;
-  font-weight: 900;
-  font-size: clamp(56px, 8.8vw, 122px);
-  line-height: 0.98;
-  letter-spacing: 0.005em;
+/* ---------- title ---------- */
+.masthead { text-align: center; margin-top: 0.5%; }
+.kicker {
+  font-size: clamp(9px, 1.15vw, 14px);
+  font-weight: 700;
+  letter-spacing: 0.42em;
   color: #1e2430;
-  text-shadow: 4px 4px 0 rgba(243, 236, 220, 0.85);
+  background: #f3ecdc;
+  display: inline-block;
+  padding: 4px 14px 4px 20px;
+  border: 2px solid #1e2430;
+}
+.masthead h1 {
+  font-family: 'Playfair Display', serif;
+  font-weight: 900;
+  font-size: clamp(52px, 9.2vw, 124px);
+  line-height: 0.98;
+  letter-spacing: 0.015em;
+  color: #1e2430;
+  text-shadow: 5px 5px 0 #f3ecdc;
 }
 .subtitle {
-  font-size: clamp(20px, 3vw, 40px);
+  font-size: clamp(13px, 1.9vw, 24px);
   font-weight: 700;
   letter-spacing: 0.58em;
   color: #c8502e;
-  margin: 4px 0 16px 4px;
-  text-shadow: 3px 3px 0 rgba(243, 236, 220, 0.95);
+  text-shadow: 2px 2px 0 #f3ecdc;
+  margin-left: 0.58em;
 }
 .brief {
-  max-width: 540px;
-  font-size: clamp(13px, 1.45vw, 19px);
+  margin-top: 2.4%;
+  max-width: 640px;
+  padding: 20px 26px 16px;
+  font-size: clamp(12px, 1.35vw, 17px);
   line-height: 1.5;
-  background: rgba(243, 236, 220, 0.96);
-  border: 2px solid #1e2430;
-  border-top: 7px solid #c8502e;
-  padding: 13px 17px;
 }
-.brief strong { color: #c8502e; }
-
-.title-bar {
-  position: absolute;
-  left: 4%; right: 4%; bottom: 4%;
-  display: flex;
-  align-items: stretch;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-.difficulty { display: flex; gap: 10px; }
-button {
-  font-family: inherit;
+.brief-head {
+  font-size: 12px;
   font-weight: 700;
+  letter-spacing: 0.4em;
+  color: #c8502e;
+  margin-bottom: 8px;
+}
+.brief-seed {
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #1f6f78;
+}
+.diff-row {
+  display: flex;
+  gap: 16px;
+  margin-top: 2.2%;
+}
+button {
+  font-family: 'Montserrat', sans-serif;
   cursor: pointer;
-  border: 2px solid #1e2430;
-  background: rgba(243, 236, 220, 0.96);
+  border: 2.5px solid #1e2430;
+  background: #f3ecdc;
   color: #1e2430;
-  padding: 12px 20px;
-  font-size: clamp(14px, 1.5vw, 20px);
-  letter-spacing: 0.08em;
-  transition: transform 0.08s ease, background 0.12s ease;
+  box-shadow: 6px 6px 0 #1e2430;
+  font-weight: 700;
+  letter-spacing: 0.14em;
 }
-button:hover { transform: translateY(-2px); background: #fffaf0; }
-button small { opacity: 0.6; font-size: 0.72em; margin-left: 6px; }
-.diff-btn { text-align: left; line-height: 1.15; }
-.diff-btn span {
-  display: inline-grid; place-items: center;
-  width: 26px; height: 26px; margin-right: 9px;
-  border: 2px solid #1e2430;
-  color: #1e2430; font-size: 15px;
-  vertical-align: -4px;
+button:active { transform: translate(3px, 3px); box-shadow: 3px 3px 0 #1e2430; }
+.diff {
+  padding: 12px 20px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: center;
 }
-.diff-btn small { display: block; margin: 3px 0 0 35px; font-weight: 400; letter-spacing: 0.02em; }
-.diff-btn.selected { background: #c8502e; color: #f3ecdc; }
-.diff-btn.selected span { background: #f3ecdc; color: #c8502e; border-color: #f3ecdc; }
-#start-btn {
+.diff span { font-size: clamp(14px, 1.6vw, 20px); }
+.diff small { font-size: 11px; font-weight: 400; letter-spacing: 0.08em; }
+.diff.selected { background: #c8502e; color: #f3ecdc; }
+#takeoff {
+  margin-top: 2.4%;
   background: #c8502e;
   color: #f3ecdc;
-  font-size: clamp(18px, 2vw, 27px);
-  padding: 12px 34px;
-  box-shadow: 6px 6px 0 rgba(30, 36, 48, 0.85);
+  font-size: clamp(20px, 2.6vw, 32px);
+  padding: 14px 58px;
+  letter-spacing: 0.3em;
 }
-#start-btn:hover { background: #d45a34; }
-.controls-line {
-  flex-basis: 100%;
-  font-size: clamp(11px, 1.2vw, 16px);
-  color: #1e2430;
-  background: rgba(243, 236, 220, 0.94);
-  border: 2px solid #1e2430;
-  padding: 8px 14px;
-  width: fit-content;
+.controls {
+  margin-top: 2.2%;
+  padding: 12px 22px 10px;
+  font-size: clamp(10px, 1.15vw, 14px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-align: center;
 }
-.controls-line b { color: #c8502e; }
 
-/* ---- cards (pause / help / result) ---- */
+/* ---------- cards ---------- */
+#help, #pause, #result { justify-content: center; background: rgba(30, 36, 48, 0.28); }
 .card {
-  background: rgba(243, 236, 220, 0.97);
-  border: 2px solid #1e2430;
-  border-top: 9px solid #c8502e;
-  padding: 30px 36px;
-  width: min(430px, 88%);
-  display: grid;
-  gap: 14px;
-  box-shadow: 10px 10px 0 rgba(30, 36, 48, 0.55);
+  padding: 30px 38px 28px;
+  max-width: 620px;
+  width: 88%;
+  pointer-events: auto;
 }
-.card.wide { width: min(680px, 92%); }
+.card.small { max-width: 420px; text-align: center; }
 .card h2 {
-  font-family: "Playfair Display", Georgia, serif;
+  font-family: 'Playfair Display', serif;
   font-weight: 900;
-  font-size: 42px;
-  letter-spacing: 0.04em;
+  font-size: clamp(28px, 3.6vw, 44px);
+  margin-bottom: 14px;
 }
-.card p { line-height: 1.5; color: #3a3630; }
-.card button { width: 100%; }
-button.ghost { background: transparent; }
-.help-grid {
-  display: grid;
-  grid-template-columns: 130px 1fr;
-  gap: 9px 18px;
-  font-size: 15.5px;
+.card table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+.card td {
+  padding: 6px 4px;
+  font-size: clamp(12px, 1.3vw, 16px);
+  border-bottom: 1.5px dotted #1e2430;
+  vertical-align: top;
 }
-.help-grid p:nth-child(odd) { color: #c8502e; font-weight: 700; }
-.help-grid b { color: #1e2430; }
+.card td:first-child { font-weight: 700; white-space: nowrap; padding-right: 22px; }
+.card td:last-child { text-align: right; }
+#help .card td:last-child { text-align: left; }
+.card p { font-size: clamp(12px, 1.3vw, 16px); line-height: 1.55; margin-bottom: 16px; }
+.card button {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 13px 20px;
+  font-size: 17px;
+  background: #c8502e;
+  color: #f3ecdc;
+}
+.card button.ghost { background: #f3ecdc; color: #1e2430; }
 
-/* ---- result ---- */
-.result-card { width: min(460px, 90%); }
-.grade-row { display: flex; align-items: center; gap: 22px; }
-#grade-letter {
-  font-family: "Playfair Display", Georgia, serif;
+.result-card { text-align: center; max-width: 580px; padding: 24px 38px 22px; }
+.result-card .brief-head { text-align: center; letter-spacing: 0.28em; }
+.grade {
+  font-family: 'Playfair Display', serif;
   font-weight: 900;
-  font-size: 122px;
-  line-height: 0.9;
+  font-size: clamp(84px, 10vw, 122px);
+  line-height: 0.95;
   color: #c8502e;
 }
-#result-reason { font-size: 24px; font-weight: 700; letter-spacing: 0.1em; }
-#result-score { font-size: 44px; font-weight: 700; color: #2e7f86; line-height: 1.05; }
-.result-sub { color: #6a6250; font-size: 15px; }
-#result-stats {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 7px 20px;
-  font-size: 16px;
-  border-top: 3px double #1e2430;
-  padding-top: 14px;
-}
-#result-stats dt { color: #6a6250; }
-#result-stats dd { font-weight: 700; text-align: right; }
-
-#auto-badge {
-  position: absolute;
-  top: 16.5%; left: 50%;
-  transform: translateX(-50%);
-  background: rgba(243, 236, 220, 0.96);
-  border: 2px solid #1e2430;
-  border-top: 6px solid #8a4a72;
-  color: #1e2430;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  font-size: 14px;
-  padding: 8px 18px;
-  pointer-events: none;
-}
+.result-card h2 { margin-bottom: 8px; font-size: clamp(26px, 3.2vw, 40px); }

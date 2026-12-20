@@ -1,368 +1,336 @@
-(() => {
-// EMBER SKY — Ring Runner: browser shell.
-// Owns input (keyboard + mouse), screens, synthesized audio and the frame
-// loop; all rules live in sim.js and all drawing in render.js.
+/* EMBER SKY — app shell: screens, input, synthesized sound, screenshot staging.
+   Classic script so the game runs from file:// with no build step. */
+(function () {
+  'use strict';
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var els = {
+    title: document.getElementById('title'),
+    help: document.getElementById('help'),
+    pause: document.getElementById('pause'),
+    result: document.getElementById('result'),
+    seedLabel: document.getElementById('seedLabel'),
+    gradeLetter: document.getElementById('gradeLetter'),
+    resultTitle: document.getElementById('resultTitle'),
+    resultKicker: document.getElementById('resultKicker'),
+    resultTable: document.getElementById('resultTable')
+  };
 
-const { newGame, step, autopilotInput, navTarget } = Sim;
-const { createRenderer } = Render;
+  var screen = 'title';            /* title | flying | result */
+  var paused = false, helpOpen = false;
+  var diffId = 'cadet', seed = 20261219;
+  var st = Sim.create(diffId, seed);
+  var view = 'chase', assist = false, muted = false;
+  var time = 0, frozen = false, shotOpts = null;
+  var mouse = { x: 0, y: 0, down: false, seen: false };
+  var keys = {};
+  var touchSteer = null, touchBurner = false;
 
-const canvas = document.getElementById('game');
-const renderer = createRenderer(canvas);
-const $ = (id) => document.getElementById(id);
-const params = new URLSearchParams(location.search);
-const shotMode = params.get('shot'); // action | cockpit | title | finish (screenshot staging)
-
-let difficulty = 'ace';
-let seed = 20261219;
-let screen = 'title'; // title | playing | paused | help | result
-let camera = 'chase'; // chase | cockpit | orbit
-let autopilot = false;
-let flash = 0;
-let demo = newGame(seed, 'cadet');
-let game = null;
-let startTime = performance.now();
-
-// --------------------------------------------------------------- audio -----
-// Everything is synthesized: engine + wind loops, event chimes, fanfare.
-const audio = {
-  ctx: null, master: null, engine: null, engineGain: null, windGain: null, muted: false,
-  init() {
-    if (this.ctx) { this.ctx.resume(); return; }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    this.ctx = new AC();
-    this.master = this.ctx.createGain();
-    this.master.gain.value = 0.5;
-    this.master.connect(this.ctx.destination);
-    // Engine: two detuned saws through a lowpass, pitch follows throttle.
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass'; filter.frequency.value = 420;
-    this.engineGain = this.ctx.createGain(); this.engineGain.gain.value = 0;
-    this.engine = [this.ctx.createOscillator(), this.ctx.createOscillator()];
-    this.engine[0].type = 'sawtooth'; this.engine[1].type = 'square';
-    this.engine.forEach((o) => { o.connect(filter); o.start(); });
-    filter.connect(this.engineGain); this.engineGain.connect(this.master);
-    // Wind: filtered noise, gain follows airspeed.
-    const len = this.ctx.sampleRate * 2;
-    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer; noise.loop = true;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.6;
-    this.windGain = this.ctx.createGain(); this.windGain.gain.value = 0;
-    noise.connect(bp); bp.connect(this.windGain); this.windGain.connect(this.master);
-    noise.start();
-  },
-  update(state) {
-    if (!this.ctx) return;
-    const t = this.ctx.currentTime;
-    const rpm = 55 + state.throttle * 95 + (state.boost ? 45 : 0);
-    this.engine[0].frequency.setTargetAtTime(rpm, t, 0.08);
-    this.engine[1].frequency.setTargetAtTime(rpm * 1.5 + 3, t, 0.08);
-    this.engineGain.gain.setTargetAtTime(this.muted ? 0 : 0.015 + state.throttle * 0.05, t, 0.1);
-    this.windGain.gain.setTargetAtTime(this.muted ? 0 : Math.min(0.11, state.speed / 150 * 0.11), t, 0.15);
-  },
-  tone(freq, dur, type = 'sine', gain = 0.16, when = 0, slide = 0) {
-    if (!this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime + when;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
-    g.gain.setValueAtTime(gain, t0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g); g.connect(this.master);
-    osc.start(t0); osc.stop(t0 + dur + 0.02);
-  },
-  event(type) {
-    if (!this.ctx || this.muted) return;
-    if (type === 'ring') { this.tone(880, 0.18, 'sine', 0.18); this.tone(1318, 0.26, 'sine', 0.16, 0.07); }
-    else if (type === 'perfect') [1046, 1318, 1568, 2093].forEach((f, i) => this.tone(f, 0.3, 'triangle', 0.18, i * 0.07));
-    else if (type === 'cell') this.tone(1568, 0.22, 'triangle', 0.15, 0, 700);
-    else if (type === 'miss') this.tone(220, 0.35, 'sawtooth', 0.1, 0, -90);
-    else if (type === 'scrape') { this.tone(140, 0.3, 'square', 0.14, 0, -60); this.tone(2400, 0.12, 'square', 0.05); }
-    else if (type === 'liftoff') this.tone(523, 0.3, 'triangle', 0.14, 0, 260);
-    else if (type === 'final') [784, 1046, 1318].forEach((f, i) => this.tone(f, 0.32, 'triangle', 0.16, i * 0.1));
-    else if (type === 'landed') [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.5, 'triangle', 0.18, i * 0.12));
-    else if (type === 'crash') { this.tone(90, 0.9, 'sawtooth', 0.28, 0, -55); this.tone(55, 1.1, 'sine', 0.3, 0.05, -25); }
-  },
-};
-
-// --------------------------------------------------------------- input -----
-const keys = new Set();
-const mouse = { x: 0.5, y: 0.5, active: false, down: false };
-
-function readInput() {
-  let roll = 0, pitch = 0, throttle = 0;
-  if (keys.has('arrowleft') || keys.has('a')) roll -= 1;
-  if (keys.has('arrowright') || keys.has('d')) roll += 1;
-  if (keys.has('arrowup')) pitch += 1;
-  if (keys.has('arrowdown')) pitch -= 1;
-  if (keys.has('w')) throttle += 1;
-  if (keys.has('s')) throttle -= 1;
-  if (mouse.active && roll === 0 && pitch === 0) {
-    const dx = (mouse.x - 0.5) * 2, dy = (0.5 - mouse.y) * 2;
-    if (Math.abs(dx) > 0.07) roll = Math.max(-1, Math.min(1, dx * 1.5));
-    if (Math.abs(dy) > 0.07) pitch = Math.max(-1, Math.min(1, dy * 1.4));
+  /* ---------- synthesized sound (WebAudio, no assets) ---------- */
+  var audio = null;
+  function initAudio() {
+    if (audio || typeof AudioContext === 'undefined') return;
+    try {
+      var ac = new AudioContext();
+      var master = ac.createGain(); master.gain.value = muted ? 0 : 0.5;
+      master.connect(ac.destination);
+      var engine = ac.createOscillator(); engine.type = 'sawtooth'; engine.frequency.value = 60;
+      var engineGain = ac.createGain(); engineGain.gain.value = 0;
+      var engineFilter = ac.createBiquadFilter(); engineFilter.type = 'lowpass'; engineFilter.frequency.value = 420;
+      engine.connect(engineFilter); engineFilter.connect(engineGain); engineGain.connect(master);
+      engine.start();
+      var noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+      var data = noiseBuf.getChannelData(0);
+      for (var i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      var wind = ac.createBufferSource(); wind.buffer = noiseBuf; wind.loop = true;
+      var windFilter = ac.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 700;
+      var windGain = ac.createGain(); windGain.gain.value = 0;
+      wind.connect(windFilter); windFilter.connect(windGain); windGain.connect(master);
+      wind.start();
+      audio = { ac: ac, master: master, engine: engine, engineGain: engineGain, windGain: windGain, windFilter: windFilter };
+    } catch (e) { audio = null; }
   }
-  return { roll, pitch, throttle, boost: keys.has('shift') || mouse.down };
-}
-
-canvas.addEventListener('mousemove', (e) => {
-  const r = canvas.getBoundingClientRect();
-  mouse.x = (e.clientX - r.left) / r.width;
-  mouse.y = (e.clientY - r.top) / r.height;
-  mouse.active = true;
-});
-canvas.addEventListener('mousedown', () => { mouse.down = true; audio.init(); });
-window.addEventListener('mouseup', () => { mouse.down = false; });
-canvas.addEventListener('mouseleave', () => { mouse.active = false; mouse.down = false; });
-// Touch: drag steers, second finger is the afterburner.
-canvas.addEventListener('touchmove', (e) => {
-  const r = canvas.getBoundingClientRect();
-  const t = e.touches[0];
-  mouse.x = (t.clientX - r.left) / r.width;
-  mouse.y = (t.clientY - r.top) / r.height;
-  mouse.active = true;
-  mouse.down = e.touches.length > 1;
-  e.preventDefault();
-}, { passive: false });
-canvas.addEventListener('touchend', () => { mouse.down = false; });
-
-window.addEventListener('keydown', (e) => {
-  const key = e.key.toLowerCase();
-  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) e.preventDefault();
-  audio.init();
-  // 'f' toggles autopilot; A/D are the stick.
-  if (key === 'f' && screen === 'playing') {
-    autopilot = !autopilot;
-    $('auto-badge').classList.toggle('hidden', !autopilot);
-    return;
+  function tone(freq, dur, type, vol, delay) {
+    if (!audio) return;
+    var ac = audio.ac, t0 = ac.currentTime + (delay || 0);
+    var osc = ac.createOscillator(), gain = ac.createGain();
+    osc.type = type || 'sine'; osc.frequency.value = freq;
+    gain.gain.setValueAtTime(vol || 0.16, t0);
+    gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    osc.connect(gain); gain.connect(audio.master);
+    osc.start(t0); osc.stop(t0 + dur + 0.05);
   }
-  keys.add(key);
-
-  if (screen === 'title') {
-    if (key === '1') setDifficulty('cadet');
-    if (key === '2') setDifficulty('ace');
-    if (key === '3') setDifficulty('storm');
-    if (key === 'n') { seed = 10000000 + Math.floor(Math.random() * 89999999); resetDemo(); }
-    if (key === 'enter' || key === ' ') startRun();
-    if (key === 'h') showHelp(true);
-  } else if (screen === 'playing') {
-    if (key === 'p' || key === 'escape') pause(true);
-    if (key === 'h') showHelp(true);
-    if (key === 'c') camera = camera === 'chase' ? 'cockpit' : 'chase';
-    if (key === 'm') audio.muted = !audio.muted;
-    if (key === 'r') startRun();
-  } else if (screen === 'paused') {
-    if (key === 'p' || key === 'enter') pause(false);
-    if (key === 'r') startRun();
-    if (key === 'escape') toTitle();
-  } else if (screen === 'help') {
-    if (key === 'h' || key === 'escape' || key === 'enter') showHelp(false);
-  } else if (screen === 'result') {
-    if (key === 'enter' || key === ' ') startRun();
-    if (key === 'escape') toTitle();
+  function playEvent(type) {
+    if (!audio) return;
+    if (type === 'perfect') { tone(880, 0.22, 'sine', 0.18); tone(1318, 0.34, 'sine', 0.16, 0.09); }
+    else if (type === 'pass') tone(740, 0.2, 'sine', 0.14);
+    else if (type === 'cell') { tone(587, 0.16, 'triangle', 0.16); tone(880, 0.24, 'triangle', 0.14, 0.07); }
+    else if (type === 'scrape') tone(140, 0.3, 'sawtooth', 0.2);
+    else if (type === 'miss') tone(220, 0.35, 'triangle', 0.14);
+    else if (type === 'takeoff') tone(523, 0.3, 'triangle', 0.14);
+    else if (type === 'landed') [523, 659, 784, 1046].forEach(function (f, i) { tone(f, 0.42, 'triangle', 0.17, i * 0.13); });
+    else if (type === 'crash') { tone(90, 0.8, 'sawtooth', 0.24); tone(55, 1.0, 'square', 0.16, 0.05); }
+    else if (type === 'timeout') { tone(392, 0.4, 'triangle', 0.15); tone(311, 0.6, 'triangle', 0.15, 0.22); }
   }
-});
-window.addEventListener('keyup', (e) => {
-  const key = e.key.toLowerCase();
-  keys.delete(key);
-});
-
-// -------------------------------------------------------------- screens ----
-function setDifficulty(d) {
-  difficulty = d;
-  document.querySelectorAll('.diff-btn').forEach((b) => b.classList.toggle('selected', b.dataset.diff === d));
-  resetDemo();
-}
-function resetDemo() {
-  demo = newGame(seed, difficulty);
-  $('seed-label').textContent = String(seed);
-}
-function show(id, visible) { $(id).classList.toggle('hidden', !visible); }
-
-function toTitle() {
-  screen = 'title';
-  camera = 'orbit';
-  autopilot = false;
-  show('title-screen', true); show('pause-screen', false);
-  show('help-screen', false); show('result-screen', false);
-  show('auto-badge', false);
-  resetDemo();
-}
-function startRun() {
-  audio.init();
-  game = newGame(seed, difficulty);
-  game.message = 'HOLD W — FULL THROTTLE · ↑ AT 140 KT';
-  game.messageT = 4;
-  screen = 'playing';
-  camera = 'chase';
-  autopilot = false;
-  show('title-screen', false); show('pause-screen', false);
-  show('help-screen', false); show('result-screen', false);
-  show('auto-badge', false);
-}
-function pause(on) {
-  screen = on ? 'paused' : 'playing';
-  show('pause-screen', on);
-}
-let helpReturn = 'title';
-function showHelp(on) {
-  if (on) { helpReturn = screen; screen = 'help'; }
-  else screen = helpReturn;
-  show('help-screen', on);
-}
-function showResult() {
-  screen = 'result';
-  const r = game.result;
-  $('result-kicker').textContent = r.landed ? 'MISSION COMPLETE' : 'MISSION OVER';
-  $('grade-letter').textContent = r.letter;
-  $('grade-letter').style.color = r.letter === 'S' || r.letter === 'A' ? '#c8502e' : r.letter === 'B' ? '#2e7f86' : '#8a4a72';
-  $('result-reason').textContent = r.reason;
-  $('result-score').textContent = r.score.toLocaleString('en-US');
-  $('result-rival').textContent = r.beatRival ? '🏆 Rival ace beaten — bonus paid' : 'Rival ace got home first';
-  const mins = Math.floor(r.elapsed / 60), secs = (r.elapsed % 60).toFixed(1).padStart(4, '0');
-  $('result-stats').innerHTML = [
-    ['Rings cleared', `${r.ringsPassed} / 12`],
-    ['Perfect lines', r.perfects],
-    ['Energy cells', r.cellsTaken],
-    ['Best combo', `×${r.bestCombo}`],
-    ['Hull remaining', `${r.hull}%`],
-    ['Flight time', `${mins}:${secs}`],
-    ['Course', `${game.diff.label} · seed ${game.seed}`],
-  ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
-  show('result-screen', true);
-}
-
-document.querySelectorAll('.diff-btn').forEach((b) => b.addEventListener('click', () => { audio.init(); setDifficulty(b.dataset.diff); }));
-$('start-btn').addEventListener('click', startRun);
-$('resume-btn').addEventListener('click', () => pause(false));
-$('restart-btn').addEventListener('click', startRun);
-$('quit-btn').addEventListener('click', toTitle);
-$('help-close').addEventListener('click', () => showHelp(false));
-$('again-btn').addEventListener('click', startRun);
-$('briefing-btn').addEventListener('click', toTitle);
-
-// ------------------------------------------------- screenshot staging ------
-// ?shot=… fast-forwards the real simulation under autopilot to a
-// representative moment, renders it, and freezes. Screenshots are genuine
-// engine states, staged the way a player would reach them.
-function stageShot(name) {
-  const conf = {
-    action: { diff: 'ace', camera: 'chase', hud: true },
-    cockpit: { diff: 'storm', camera: 'cockpit', hud: true },
-    title: { diff: 'cadet', camera: 'orbit', hud: false },
-    finish: { diff: 'ace', camera: 'chase', hud: false },
-  }[name] || { diff: 'ace', camera: 'chase', hud: true };
-  difficulty = conf.diff;
-  camera = conf.camera;
-  game = newGame(seed, conf.diff);
-  screen = 'playing';
-  show('title-screen', false);
-
-  const dt = 1 / 60;
-  let best = null, bestScore = -Infinity, bestTrails = null;
-  const history = { left: [], right: [] };
-  for (let i = 0; i < 60 * 240; i++) {
-    step(game, autopilotInput(game), dt);
-    game.events.length = 0;
-    const rx = Math.cos(game.yaw), rz = -Math.sin(game.yaw);
-    history.left.push({ x: game.pos.x - rx * 18.5, y: game.pos.y, z: game.pos.z - rz * 18.5 });
-    history.right.push({ x: game.pos.x + rx * 18.5, y: game.pos.y, z: game.pos.z + rz * 18.5 });
-    if (history.left.length > 42) { history.left.shift(); history.right.shift(); }
-    if (name === 'finish') {
-      if (game.phase === 'done' || game.phase === 'crashed') break;
-      continue;
-    }
-    if (!game.airborne) continue;
-    const target = navTarget(game);
-    const dist = Math.hypot(target.x - game.pos.x, target.y - game.pos.y, target.z - game.pos.z);
-    // Score the frame: ring framed ahead, plane banked hard, burner lit,
-    // event banner up, mid-course. The cover shot must read as ACTION.
-    let s = -Math.abs(dist - 505) * 0.02 + Math.abs(game.roll) * 5
-      + (game.boost ? 2.2 : 0) + game.throttle
-      + (game.messageT > 0.6 ? 1.4 : 0);
-    if (name === 'action' && (game.activeRing < 2 || game.activeRing > 6
-      || Math.abs(game.roll) < 0.38 || dist < 380 || dist > 810)) s -= 50;
-    if (name === 'cockpit' && (game.activeRing < 4 || game.activeRing > 8
-      || dist < 360 || dist > 600)) s -= 50;
-    if (name === 'title' && (game.activeRing < 1 || game.activeRing > 3
-      || dist < 420 || dist > 820)) s -= 50;
-    if (s > bestScore) {
-      bestScore = s; best = structuredClone(game);
-      bestTrails = { left: [...history.left], right: [...history.right] };
-    }
-    if (game.phase === 'done' || game.phase === 'crashed') break;
+  function updateAudio() {
+    if (!audio) return;
+    var flying = screen === 'flying' && !paused;
+    var rpm = flying ? 52 + st.throttle * 66 + (st.burner ? 34 : 0) + st.speed * 0.22 : 0;
+    audio.engine.frequency.setTargetAtTime(Math.max(40, rpm), audio.ac.currentTime, 0.08);
+    audio.engineGain.gain.setTargetAtTime(flying ? 0.05 + st.throttle * 0.05 : 0, audio.ac.currentTime, 0.1);
+    audio.windGain.gain.setTargetAtTime(flying && !st.onGround ? clamp(st.speed / 160, 0, 1) * 0.11 : 0,
+      audio.ac.currentTime, 0.15);
+    audio.windFilter.frequency.setTargetAtTime(500 + st.speed * 5, audio.ac.currentTime, 0.15);
   }
-  if (name !== 'finish' && best) game = best;
-  if (name === 'title') {
-    screen = 'title';
-    demo = game;
-    show('title-screen', true);
-    document.querySelectorAll('.diff-btn').forEach((b) => b.classList.toggle('selected', b.dataset.diff === 'cadet'));
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  /* ---------- flow ---------- */
+  function show(el, on) { el.classList.toggle('hidden', !on); }
+  function refreshOverlays() {
+    show(els.title, screen === 'title' && !helpOpen);
+    show(els.help, helpOpen);
+    show(els.pause, paused && screen === 'flying');
+    show(els.result, screen === 'result');
   }
-  if (name === 'finish') {
-    // Roll out a little past touchdown so the runway fills the frame.
-    game.throttle = 0; game.boost = false;
-    for (let i = 0; i < 60 * 1.6 && game.phase === 'done'; i++) {
-      game.pos.z += game.speed * dt;
-      game.speed = Math.max(0, game.speed - 16 * dt);
-    }
-    showResult();
+  function selectDiff(id) {
+    diffId = id;
+    document.querySelectorAll('.diff').forEach(function (b) {
+      b.classList.toggle('selected', b.dataset.diff === id);
+    });
+    if (screen === 'title') st = Sim.create(diffId, seed);
   }
-  // Prime the wingtip trails from the recorded flight path, render once.
-  if (bestTrails) renderer.primeTrails(bestTrails.left, bestTrails.right);
-  renderer.draw(name === 'title' ? demo : game, {
-    time: 40, camera, hud: conf.hud, flash: 0, vignette: false,
+  function startFlight() {
+    initAudio();
+    if (audio && audio.ac.state === 'suspended') audio.ac.resume();
+    st = Sim.create(diffId, seed);
+    screen = 'flying'; paused = false; helpOpen = false;
+    view = 'chase'; assist = false;
+    refreshOverlays();
+  }
+  function toTitle() {
+    screen = 'title'; paused = false; helpOpen = false;
+    st = Sim.create(diffId, seed);
+    refreshOverlays();
+  }
+  function finishFlight() {
+    screen = 'result';
+    els.gradeLetter.textContent = st.grade || 'D';
+    els.resultKicker.textContent = st.diff.label + ' · ' + st.seed + ' · FLIGHT REPORT';
+    els.resultTitle.textContent =
+      st.status === 'landed' ? 'Touchdown — Runway 18' :
+      st.status === 'timeout' ? 'The clock beat you' : (st.crashWhy || 'Down in the islands');
+    var rows = [
+      ['Score', st.score.toLocaleString('en-US')],
+      ['Gates cleared', st.passed + ' / 12 (' + st.perfects + ' perfect)'],
+      ['Energy cells', st.cellsGot + ' / 11'],
+      ['Best combo', '×' + st.bestCombo],
+      ['Hull remaining', Math.round(st.hull) + '%'],
+      ['Time remaining', Math.max(0, Math.ceil(st.timeLeft)) + 's'],
+      ['Rival ace', (st.progress >= st.rivalS ? 'Beaten by ' : 'Ahead by ') +
+        Math.abs(Math.round(st.progress - st.rivalS)) + 'm']
+    ];
+    if (st.assistUsed) rows.push(['Autopilot assist', 'Used — grade capped below S']);
+    els.resultTable.innerHTML = rows.map(function (r) {
+      return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>';
+    }).join('');
+    refreshOverlays();
+  }
+
+  /* ---------- input ---------- */
+  function pointerPos(e) {
+    var rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      y: ((e.clientY - rect.top) / rect.height) * 2 - 1
+    };
+  }
+  canvas.addEventListener('mousemove', function (e) {
+    var p = pointerPos(e);
+    mouse.x = clamp(p.x * 1.25, -1, 1);
+    mouse.y = clamp(-p.y * 1.25, -1, 1);
+    mouse.seen = true;
   });
-  return conf;
-}
-
-// ------------------------------------------------------------ main loop ----
-let lastFrame = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrame) / 1000);
-  lastFrame = now;
-  const t = (now - startTime) / 1000;
-  flash = Math.max(0, flash - dt * 2.4);
-
-  if (screen === 'title') {
-    // Attract mode: the autopilot flies the course behind the briefing.
-    step(demo, autopilotInput(demo), dt);
-    demo.events.length = 0;
-    if (demo.phase === 'done' || demo.phase === 'crashed') resetDemo();
-    renderer.draw(demo, { time: t, camera: 'orbit', hud: false, flash: 0, vignette: false });
-  } else if (game) {
-    if (screen === 'playing') {
-      const input = autopilot ? autopilotInput(game, true) : readInput();
-      step(game, input, dt);
-      for (const ev of game.events) {
-        audio.event(ev.type);
-        if (ev.type === 'ring' || ev.type === 'perfect' || ev.type === 'cell') flash = Math.max(flash, 0.35);
-        if (ev.type === 'crash') flash = 1;
-      }
-      game.events.length = 0;
-      audio.update(game);
-      if ((game.phase === 'done' || game.phase === 'crashed') && screen === 'playing') {
-        setTimeout(showResult, game.phase === 'done' ? 900 : 1400);
-        screen = 'ending';
-      }
+  canvas.addEventListener('mousedown', function () { mouse.down = true; initAudio(); });
+  window.addEventListener('mouseup', function () { mouse.down = false; });
+  canvas.addEventListener('touchstart', function (e) {
+    e.preventDefault(); initAudio();
+    if (e.touches.length === 1) {
+      var p = pointerPos(e.touches[0]);
+      touchSteer = { x: clamp(p.x * 1.4, -1, 1), y: clamp(-p.y * 1.4, -1, 1) };
     }
-    renderer.draw(game, { time: t, camera, hud: screen !== 'result', flash, vignette: false });
+    touchBurner = e.touches.length >= 2;
+  }, { passive: false });
+  canvas.addEventListener('touchmove', function (e) {
+    e.preventDefault();
+    if (e.touches.length >= 1) {
+      var p = pointerPos(e.touches[0]);
+      touchSteer = { x: clamp(p.x * 1.4, -1, 1), y: clamp(-p.y * 1.4, -1, 1) };
+    }
+    touchBurner = e.touches.length >= 2;
+  }, { passive: false });
+  canvas.addEventListener('touchend', function (e) {
+    if (e.touches.length === 0) { touchSteer = null; touchBurner = false; }
+  });
+
+  window.addEventListener('keydown', function (e) {
+    var k = e.key.toLowerCase();
+    keys[k] = true;
+    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].indexOf(k) >= 0) e.preventDefault();
+    if (k === '1') selectDiff('cadet');
+    else if (k === '2') selectDiff('ace');
+    else if (k === '3') selectDiff('storm');
+    else if (k === 'enter') {
+      if (screen === 'title' || screen === 'result') startFlight();
+    } else if (k === 'n' && screen === 'title') {
+      seed = 10000000 + Math.floor(Math.random() * 89999999);
+      els.seedLabel.textContent = seed;
+      st = Sim.create(diffId, seed);
+    } else if (k === 'c' && screen === 'flying') {
+      view = view === 'chase' ? 'cockpit' : 'chase';
+    } else if (k === 'f' && screen === 'flying') {
+      assist = !assist;
+      if (assist) st.assistUsed = true;
+    } else if (k === 'h') { helpOpen = !helpOpen; refreshOverlays(); }
+    else if (k === 'm') {
+      muted = !muted;
+      if (audio) audio.master.gain.value = muted ? 0 : 0.5;
+    } else if ((k === 'p' || k === 'escape') && screen === 'flying') {
+      paused = !paused; refreshOverlays();
+    } else if (k === 'r' && screen !== 'title') startFlight();
+  });
+  window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
+
+  document.querySelectorAll('.diff').forEach(function (b) {
+    b.addEventListener('click', function () { selectDiff(b.dataset.diff); });
+  });
+  document.getElementById('takeoff').addEventListener('click', startFlight);
+  document.getElementById('again').addEventListener('click', startFlight);
+  document.getElementById('toTitle').addEventListener('click', toTitle);
+  document.getElementById('resume').addEventListener('click', function () { paused = false; refreshOverlays(); });
+  document.getElementById('restartPause').addEventListener('click', startFlight);
+  document.getElementById('helpClose').addEventListener('click', function () { helpOpen = false; refreshOverlays(); });
+
+  function playerInput() {
+    if (assist) return Sim.autopilot(st, 'assist');
+    var steerX = touchSteer ? touchSteer.x : (mouse.seen ? mouse.x : 0);
+    var steerY = touchSteer ? touchSteer.y : (mouse.seen ? mouse.y : 0);
+    if (keys['arrowleft'] || keys['a']) steerX = -1;
+    if (keys['arrowright'] || keys['d']) steerX = 1;
+    if (keys['arrowup']) steerY = 1;
+    if (keys['arrowdown']) steerY = -1;
+    var dead = 0.06;
+    if (Math.abs(steerX) < dead) steerX = 0;
+    if (Math.abs(steerY) < dead) steerY = 0;
+    return {
+      steerX: steerX, steerY: steerY,
+      throttleDelta: (keys['w'] ? 1 : 0) - (keys['s'] ? 1 : 0),
+      burner: mouse.down || keys['shift'] || touchBurner
+    };
   }
-  requestAnimationFrame(frame);
-}
 
-if (shotMode) {
-  stageShot(shotMode);
-  document.title = `EMBER SKY — shot:${shotMode} ready`;
-} else {
-  toTitle();
-  requestAnimationFrame(frame);
-}
+  /* ---------- main loop ---------- */
+  var last = performance.now(), acc = 0;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (frozen) { draw(); return; }
+    time += dt;
+    if (!paused && !helpOpen) {
+      acc += dt;
+      var h = 1 / 60;
+      while (acc >= h) {
+        acc -= h;
+        if (screen === 'title') {
+          Sim.step(st, Sim.autopilot(st, 'clean'), h);
+          if (st.status !== 'flying' || st.elapsed > 95) st = Sim.create(diffId, seed);
+        } else if (screen === 'flying') {
+          Sim.step(st, playerInput(), h);
+          if (st.status !== 'flying' && st.speed < 6) finishFlight();
+        } else if (screen === 'result') {
+          Sim.step(st, {}, h);
+        }
+      }
+      st.events.forEach(function (ev) { if (screen === 'flying') playEvent(ev.type); });
+      st.events.length = 0;
+    }
+    updateAudio();
+    draw();
+  }
+  function draw() {
+    var opts = shotOpts || {
+      view: screen === 'title' ? 'title' : view,
+      hideHud: screen !== 'flying',
+      topOnly: view === 'cockpit',
+      assist: assist, time: time,
+      offsetY: screen === 'title' ? 168 : 0,
+      offsetX: screen === 'result' ? -385 : 0,
+      camera: screen === 'result' ? 'side' : null
+    };
+    opts.time = time;
+    Render.draw(ctx, st, opts);
+  }
 
+  /* ---------- screenshot staging (?shot=action|cockpit|title|finish) ----------
+     Fast-forwards the real sim under the clean autopilot to a representative
+     moment, then freezes. The screenshot is the real engine, not a mockup. */
+  function fastForward(until, maxSeconds) {
+    var h = 1 / 60;
+    for (var t = 0; t < maxSeconds && st.status === 'flying' && !until(); t += h) {
+      Sim.step(st, Sim.autopilot(st, 'clean'), h);
+      time += h;
+    }
+    st.events.length = 0;
+  }
+  function stageShot(kind) {
+    frozen = true;
+    if (kind === 'action') {
+      diffId = 'ace'; st = Sim.create('ace', seed); screen = 'flying';
+      fastForward(function () {
+        if (st.nextRing !== 4) return false;
+        var ring = st.course.rings[4];
+        var d = Math.hypot(ring.x - st.pos.x, ring.z - st.pos.z);
+        return d < 400;
+      }, 90);
+      /* bank hard with the burner lit, banner up, gate ahead */
+      st.energy = 100; st.banner = 'PERFECT +1500'; st.bannerT = 2;
+      for (var i = 0; i < 27; i++) {
+        Sim.step(st, { steerX: -0.82, steerY: 0.12, throttleSet: 1, burner: true }, 1 / 60);
+        time += 1 / 60;
+      }
+      st.burner = true;
+      shotOpts = { view: 'chase', hideHud: false, assist: false };
+    } else if (kind === 'cockpit') {
+      diffId = 'storm'; st = Sim.create('storm', seed); screen = 'flying';
+      fastForward(function () { return st.nextRing >= 3 && st.rivalS - st.progress > 520; }, 120);
+      for (var j = 0; j < 20; j++) {
+        Sim.step(st, Sim.autopilot(st, 'clean'), 1 / 60);
+        time += 1 / 60;
+      }
+      st.banner = ''; st.bannerT = 0;
+      shotOpts = { view: 'cockpit', hideHud: false, topOnly: true, assist: false };
+    } else if (kind === 'title') {
+      diffId = 'cadet'; st = Sim.create('cadet', seed); screen = 'title';
+      selectDiff('cadet');
+      st = Sim.create('cadet', seed);
+      fastForward(function () { return st.elapsed > 16; }, 30);
+      st.banner = ''; st.bannerT = 0;
+      shotOpts = { view: 'title', hideHud: true, assist: false, offsetY: 168 };
+    } else if (kind === 'finish') {
+      diffId = 'cadet'; st = Sim.create('cadet', seed); screen = 'flying';
+      fastForward(function () { return false; }, 220);
+      for (var k = 0; k < 150; k++) { Sim.step(st, {}, 1 / 60); time += 1 / 60; }
+      st.banner = ''; st.bannerT = 0;
+      finishFlight();
+      shotOpts = { view: 'chase', hideHud: true, assist: false, camera: 'side', offsetX: -385 };
+    }
+    refreshOverlays();
+    draw();
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+  }
+
+  var shot = new URLSearchParams(window.location.search).get('shot');
+  if (shot) stageShot(shot);
+  else refreshOverlays();
+  requestAnimationFrame(frame);
 })();

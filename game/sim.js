@@ -1,455 +1,448 @@
-const Sim = (() => {
-// EMBER SKY — Ring Runner: pure flight simulation (no DOM, no rendering).
-// Classic script (not an ES module) so index.html also runs from file://.
-// The browser app and the Node unit tests both drive this module, so the
-// rules that are tested are exactly the rules that are played.
-//
-// World axes: x = east, y = up, z = north (the course runs toward +z).
-// Heading yaw 0 faces +z; positive yaw turns right, toward +x.
-// Units are metres and seconds; the HUD converts speed to knots.
+/* EMBER SKY - Ring Runner: pure simulation, no DOM.
+   Classic script (file:// safe). Exposes window.Sim / global Sim. */
+(function (global) {
+  'use strict';
 
-const DIFFICULTIES = {
-  cadet: { label: 'CADET', ringRadius: 50, time: 170, wind: 0.25, rivalSpeed: 62, scoreMul: 1 },
-  ace:   { label: 'ACE',   ringRadius: 42, time: 152, wind: 0.6,  rivalSpeed: 74, scoreMul: 1.5 },
-  storm: { label: 'STORM', ringRadius: 35, time: 138, wind: 1.15, rivalSpeed: 84, scoreMul: 2.2 },
-};
-
-const RING_COUNT = 12;
-const RUNWAY_START = { x: 0, z0: -160, z1: 760, width: 46 };
-const RUNWAY_END = { x: 0, z0: 10150, z1: 11050, width: 52 };
-
-// Deterministic RNG (mulberry32): the same seed always builds the same course.
-function makeRng(seed) {
-  let a = seed >>> 0;
-  return function rng() {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  var DIFF = {
+    cadet: { id: 'cadet', label: 'CADET', sub: 'Morning patrol', ringR: 50, time: 170, mult: 1.0, wind: 2.0, rival: 80 },
+    ace:   { id: 'ace',   label: 'ACE',   sub: 'Dusk run',       ringR: 42, time: 152, mult: 1.5, wind: 5.0, rival: 90 },
+    storm: { id: 'storm', label: 'STORM', sub: 'Rain front',     ringR: 35, time: 138, mult: 2.2, wind: 7.5, rival: 98 }
   };
-}
 
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const lerp = (a, b, t) => a + (b - a) * t;
-
-// ---------------------------------------------------------------- course ---
-
-// Islands are gaussian hills scattered either side of the course corridor,
-// plus a few big peaks far out. The corridor itself stays low so the rings
-// read against water and shore, and both runways sit on flattened ground.
-function buildWorld(seed) {
-  const rng = makeRng(seed);
-  const islands = [];
-  for (let i = 0; i < 46; i++) {
-    const side = i % 2 === 0 ? -1 : 1;
-    islands.push({
-      x: side * (260 + rng() * 1500),
-      z: -600 + rng() * 12400,
-      r: 300 + rng() * 650,
-      h: 40 + rng() * 150,
-      hue: rng(),
-    });
-  }
-  for (let i = 0; i < 10; i++) { // distant volcanoes for the horizon
-    const side = i % 2 === 0 ? -1 : 1;
-    islands.push({
-      x: side * (1900 + rng() * 1600),
-      z: -400 + rng() * 12000,
-      r: 800 + rng() * 700,
-      h: 380 + rng() * 320,
-      hue: rng(),
-    });
-  }
-  // Low islets inside the corridor, never tall enough to block a ring line.
-  for (let i = 0; i < 16; i++) {
-    islands.push({
-      x: (rng() - 0.5) * 900,
-      z: 400 + rng() * 9600,
-      r: 180 + rng() * 260,
-      h: 10 + rng() * 26,
-      hue: rng(),
-    });
-  }
-  return { seed, islands };
-}
-
-function terrainHeight(world, x, z) {
-  let h = -15; // open water
-  for (const isl of world.islands) {
-    const dx = x - isl.x, dz = z - isl.z;
-    const d2 = dx * dx + dz * dz;
-    const r2 = isl.r * isl.r;
-    if (d2 > r2 * 4) continue;
-    h += isl.h * Math.exp(-d2 / (r2 * 0.55));
-  }
-  // Carve a flyable valley along the course corridor (|x| < ~520): hills
-  // are scaled right down there so no island tail blocks a ring line,
-  // while full-height mountains still crowd both sides of the course.
-  if (h > 1) {
-    const ax = Math.abs(x);
-    const f = clamp((ax - 520) / 730, 0, 1);
-    const smooth = f * f * (3 - 2 * f);
-    h = 1 + (h - 1) * (0.07 + 0.93 * smooth);
-  }
-  // Flatten both runway pads and their approach fans.
-  for (const rw of [RUNWAY_START, RUNWAY_END]) {
-    const dz = z < rw.z0 ? rw.z0 - z : z > rw.z1 ? z - rw.z1 : 0;
-    const dx = Math.max(0, Math.abs(x - rw.x) - rw.width);
-    const d = Math.hypot(dx, dz);
-    if (d < 420) h = lerp(2, h, clamp(d / 420, 0, 1) ** 1.5);
-  }
-  return h;
-}
-
-// Twelve rings on a seeded slalom that straightens out for the landing.
-function buildCourse(seed, difficultyKey) {
-  const diff = DIFFICULTIES[difficultyKey];
-  const rng = makeRng(seed ^ 0x9e3779b9);
-  const rings = [];
-  let x = 0, y = 150;
-  for (let i = 0; i < RING_COUNT; i++) {
-    const t = i / (RING_COUNT - 1);
-    const sway = Math.sin(t * Math.PI * 2.6 + rng() * 0.7) * 330 * (1 - t * 0.75);
-    x = clamp(lerp(x, sway, 0.75), -420, 420);
-    y = clamp(y + (rng() - 0.46) * 130, 78, 300);
-    if (i === RING_COUNT - 1) { x = 0; y = 120; } // final ring lines up the runway
-    rings.push({
-      i, x, y, z: 1250 + i * 680, r: diff.ringRadius,
-      state: 'pending', // pending | active | passed | missed | scraped
-    });
-  }
-  // Energy cells float between rings, off the direct line: a risk/reward detour.
-  const cells = [];
-  for (let i = 0; i < RING_COUNT - 1; i++) {
-    const a = rings[i], b = rings[i + 1];
-    cells.push({
-      x: (a.x + b.x) / 2 + (rng() - 0.5) * 190,
-      y: (a.y + b.y) / 2 + (rng() - 0.5) * 90,
-      z: (a.z + b.z) / 2,
-      taken: false,
-    });
-  }
-  return { rings, cells };
-}
-
-// ----------------------------------------------------------------- state ---
-
-function newGame(seed, difficultyKey) {
-  const diff = DIFFICULTIES[difficultyKey];
-  const world = buildWorld(seed);
-  const course = buildCourse(seed, difficultyKey);
-  course.rings[0].state = 'active';
-  return {
-    seed, difficultyKey, diff, world,
-    rings: course.rings, cells: course.cells,
-    phase: 'takeoff', // takeoff | course | landing | done | crashed
-    pos: { x: 0, y: 4, z: -60 },
-    yaw: 0, pitch: 0, roll: 0,
-    speed: 0, throttle: 0, boost: false,
-    airborne: false, stall: false,
-    hull: 100, score: 0, combo: 0, bestCombo: 0,
-    ringsPassed: 0, perfects: 0, cellsTaken: 0, scrapes: 0,
-    activeRing: 0,
-    timeLeft: diff.time, elapsed: 0,
-    wind: 0, // current lateral gust, -1..1
-    rival: { z: -60, rings: 0, finishedAt: null },
-    message: '', messageT: 0,
-    events: [], // drained by the app each frame: ring/perfect/miss/cell/crash...
-    result: null,
-  };
-}
-
-function headingVector(yaw, pitch) {
-  const cp = Math.cos(pitch);
-  return { x: Math.sin(yaw) * cp, y: Math.sin(pitch), z: Math.cos(yaw) * cp };
-}
-
-function say(state, text) {
-  state.message = text;
-  state.messageT = 2.4;
-}
-
-// ------------------------------------------------------------------ step ---
-
-// input: { roll: -1..1, pitch: -1..1 (positive = climb), throttle: -1..1,
-//          boost: boolean }
-function step(state, input, dt) {
-  if (state.phase === 'done' || state.phase === 'crashed') return state;
-  dt = Math.min(dt, 0.05);
-  state.elapsed += dt;
-  state.messageT = Math.max(0, state.messageT - dt);
-
-  const diff = state.diff;
-  // Wind gusts: layered sines, deterministic in elapsed time.
-  state.wind = diff.wind * (Math.sin(state.elapsed * 0.37) * 0.6
-    + Math.sin(state.elapsed * 1.13 + 1.7) * 0.4);
-
-  // Throttle and speed. Afterburner adds thrust but drinks the clock bonus.
-  state.throttle = clamp(state.throttle + input.throttle * dt * 0.55, 0, 1);
-  state.boost = !!input.boost && state.throttle > 0.55;
-  const targetSpeed = 24 + state.throttle * 78 + (state.boost ? 38 : 0);
-  const accel = state.boost ? 26 : 15;
-  state.speed += clamp(targetSpeed - state.speed, -accel * dt, accel * dt);
-  state.speed -= Math.sin(state.pitch) * 13 * dt; // climbing bleeds speed
-  state.speed = clamp(state.speed, 0, 150);
-
-  const prev = { ...state.pos };
-
-  if (!state.airborne) {
-    // Ground roll: steer gently, lift off with speed + climb input.
-    state.yaw += input.roll * dt * 0.12 * clamp(state.speed / 40, 0, 1);
-    state.roll = lerp(state.roll, input.roll * 0.08, dt * 6);
-    state.pitch = 0;
-    const dir = headingVector(state.yaw, 0);
-    state.pos.x += dir.x * state.speed * dt;
-    state.pos.z += dir.z * state.speed * dt;
-    state.pos.y = terrainHeight(state.world, state.pos.x, state.pos.z) + 3;
-    if (state.speed > 44 && input.pitch > 0.25) {
-      state.airborne = true;
-      state.pitch = 0.16;
-      state.phase = state.activeRing < RING_COUNT ? 'course' : 'landing';
-      state.events.push({ type: 'liftoff' });
-      say(state, 'AIRBORNE — CHASE THE RINGS');
-    } else if (state.pos.z > RUNWAY_START.z1 + 260 && state.speed > 30) {
-      crash(state, 'RAN OUT OF RUNWAY');
-    }
-  } else {
-    // Flight: roll banks into a turn, pitch is direct with gentle auto-level.
-    const targetRoll = input.roll * 1.18;
-    state.roll = lerp(state.roll, targetRoll, 1 - Math.exp(-dt * 4.2));
-    const turnRate = Math.sin(state.roll) * clamp(state.speed / 95, 0.35, 1.25) * 0.62;
-    state.yaw += turnRate * dt;
-
-    state.stall = state.speed < 36;
-    if (state.stall) {
-      state.pitch = lerp(state.pitch, -0.42, dt * 1.6); // nose drops
-      if (state.messageT <= 0) say(state, 'STALL — NOSE DOWN, ADD POWER');
-    } else {
-      state.pitch = clamp(state.pitch + input.pitch * dt * 0.85, -0.62, 0.68);
-      if (Math.abs(input.pitch) < 0.05) state.pitch = lerp(state.pitch, 0, dt * 0.35);
-    }
-
-    const dir = headingVector(state.yaw, state.pitch);
-    state.pos.x += (dir.x * state.speed + state.wind * 7) * dt;
-    state.pos.y += dir.y * state.speed * dt;
-    state.pos.z += dir.z * state.speed * dt;
-    state.pos.y = Math.min(state.pos.y, 640); // soft ceiling
-
-    checkRing(state, prev);
-    checkCells(state);
-    checkGround(state, input);
-  }
-
-  // Rival ace flies the course at a fixed pace; beat them for a bonus.
-  if (state.rival.finishedAt === null) {
-    state.rival.z += diff.rivalSpeed * dt * (state.elapsed < 6 ? state.elapsed / 6 : 1);
-    state.rival.rings = state.rings.filter((r) => state.rival.z > r.z).length;
-    if (state.rival.z > RUNWAY_END.z0) state.rival.finishedAt = state.elapsed;
-  }
-
-  // Clock runs once airborne (the ground roll is free).
-  if (state.airborne) {
-    state.timeLeft -= dt;
-    if (state.timeLeft <= 0) {
-      state.timeLeft = 0;
-      if (state.phase === 'landing') finish(state, false, 'OUT OF TIME ON FINAL');
-      else crash(state, 'OUT OF TIME');
-    }
-  }
-  return state;
-}
-
-function checkRing(state, prev) {
-  const ring = state.rings[state.activeRing];
-  if (!ring) return;
-  // Ring plane is z = ring.z; detect the crossing between frames.
-  if (prev.z < ring.z && state.pos.z >= ring.z) {
-    const t = (ring.z - prev.z) / Math.max(1e-6, state.pos.z - prev.z);
-    const cx = lerp(prev.x, state.pos.x, t);
-    const cy = lerp(prev.y, state.pos.y, t);
-    const dist = Math.hypot(cx - ring.x, cy - ring.y);
-    if (dist <= ring.r) {
-      const perfect = dist <= ring.r * 0.36;
-      ring.state = 'passed';
-      state.ringsPassed++;
-      state.combo++;
-      state.bestCombo = Math.max(state.bestCombo, state.combo);
-      const points = Math.round((1000 + (state.combo - 1) * 150 + (perfect ? 600 : 0)) * state.diff.scoreMul);
-      state.score += points;
-      state.timeLeft += perfect ? 5 : 3.5;
-      if (perfect) state.perfects++;
-      state.events.push({ type: perfect ? 'perfect' : 'ring', points, ring: ring.i });
-      say(state, perfect ? `PERFECT LINE +${points}` : `RING ${ring.i + 1} CLEAR +${points}`);
-      advanceRing(state);
-    } else if (dist <= ring.r + 11) {
-      ring.state = 'scraped';
-      state.scrapes++;
-      state.combo = 0;
-      state.hull -= 14;
-      state.events.push({ type: 'scrape', ring: ring.i });
-      say(state, 'RIM STRIKE — HULL DAMAGE');
-      if (state.hull <= 0) crash(state, 'AIRFRAME GAVE UP');
-      else advanceRing(state);
-    } else {
-      ring.state = 'missed';
-      state.combo = 0;
-      state.timeLeft = Math.max(0, state.timeLeft - 4);
-      state.events.push({ type: 'miss', ring: ring.i });
-      say(state, `RING ${ring.i + 1} MISSED — −4s`);
-      advanceRing(state);
-    }
-  }
-}
-
-function advanceRing(state) {
-  state.activeRing++;
-  if (state.activeRing < RING_COUNT) {
-    state.rings[state.activeRing].state = 'active';
-  } else if (state.phase === 'course') {
-    state.phase = 'landing';
-    say(state, 'COURSE CLEAR — LAND ON RUNWAY 18');
-    state.events.push({ type: 'final' });
-  }
-}
-
-function checkCells(state) {
-  for (const cell of state.cells) {
-    if (cell.taken) continue;
-    const d = Math.hypot(state.pos.x - cell.x, state.pos.y - cell.y, state.pos.z - cell.z);
-    if (d < 30) {
-      cell.taken = true;
-      state.cellsTaken++;
-      const points = Math.round(300 * state.diff.scoreMul);
-      state.score += points;
-      state.timeLeft += 2;
-      state.events.push({ type: 'cell', points });
-      say(state, `ENERGY CELL +${points} · +2s`);
-    }
-  }
-}
-
-function onRunway(state, rw) {
-  return Math.abs(state.pos.x - rw.x) <= rw.width
-    && state.pos.z >= rw.z0 && state.pos.z <= rw.z1;
-}
-
-function checkGround(state, input) {
-  const ground = terrainHeight(state.world, state.pos.x, state.pos.z);
-  const clearance = state.pos.y - ground;
-  if (clearance > 3) return;
-  const gentle = state.speed < 78 && Math.abs(state.pitch) < 0.2 && Math.abs(state.roll) < 0.35;
-  if (state.phase === 'landing' && onRunway(state, RUNWAY_END) && gentle) {
-    state.pos.y = ground + 3;
-    state.airborne = false;
-    finish(state, true, 'TOUCHDOWN');
-  } else if (onRunway(state, RUNWAY_START) && gentle && state.phase === 'course') {
-    // A gentle touch back on the home strip is a bounce, not a crash.
-    state.pos.y = ground + 3;
-    state.airborne = false;
-    state.hull -= 8;
-    say(state, 'HARD BOUNCE — THROTTLE UP AND CLIMB');
-    if (state.hull <= 0) crash(state, 'AIRFRAME GAVE UP');
-  } else {
-    crash(state, ground < 0 ? 'DITCHED IN THE SEA' : 'TERRAIN IMPACT');
-  }
-}
-
-function crash(state, reason) {
-  if (state.phase === 'done' || state.phase === 'crashed') return;
-  state.phase = 'crashed';
-  state.result = grade(state, false, reason);
-  state.events.push({ type: 'crash', reason });
-}
-
-function finish(state, landed, reason) {
-  if (state.phase === 'done' || state.phase === 'crashed') return;
-  state.phase = 'done';
-  if (landed) {
-    const timeBonus = Math.round(state.timeLeft * 40 * state.diff.scoreMul);
-    const hullBonus = Math.round(state.hull * 12 * state.diff.scoreMul);
-    const beatRival = state.rival.finishedAt === null || state.elapsed < state.rival.finishedAt;
-    const rivalBonus = beatRival ? Math.round(2500 * state.diff.scoreMul) : 0;
-    state.score += timeBonus + hullBonus + rivalBonus;
-    state.events.push({ type: 'landed', timeBonus, hullBonus, rivalBonus, beatRival });
-  }
-  state.result = grade(state, landed, reason);
-}
-
-function grade(state, landed, reason) {
-  const maxScore = RING_COUNT * 3600 * state.diff.scoreMul;
-  const ratio = state.score / maxScore;
-  let letter = 'D';
-  if (landed && ratio > 0.78) letter = 'S';
-  else if (landed && ratio > 0.6) letter = 'A';
-  else if (ratio > 0.45) letter = 'B';
-  else if (ratio > 0.28) letter = 'C';
-  return {
-    landed, reason, letter,
-    score: state.score,
-    ringsPassed: state.ringsPassed, perfects: state.perfects,
-    cellsTaken: state.cellsTaken, bestCombo: state.bestCombo,
-    hull: Math.max(0, Math.round(state.hull)),
-    elapsed: state.elapsed,
-    beatRival: state.rival.finishedAt === null || state.elapsed < state.rival.finishedAt,
-  };
-}
-
-// Autopilot: steer toward the active ring (or the runway on final). Powers
-// the title-screen attract mode and the in-game AUTO assist (D key).
-// sloppy=true is the in-game assist: it wobbles, never boosts, and flies
-// well enough to finish but not well enough to steal an S grade.
-function autopilotInput(state, sloppy = false) {
-  const landing = state.activeRing >= RING_COUNT;
-  // On final, first line up on an approach fix, then fly the glide slope
-  // to a touchdown point a third of the way down the strip.
-  const target = !landing
-    ? state.rings[state.activeRing]
-    : state.pos.z < RUNWAY_END.z0 - 1100
-      ? { x: RUNWAY_END.x, y: 105, z: RUNWAY_END.z0 - 700 }
-      : { x: RUNWAY_END.x, y: 3, z: RUNWAY_END.z0 + 430 };
-  if (!state.airborne) {
-    return { roll: 0, pitch: state.speed > 46 ? 1 : 0, throttle: 1, boost: false };
-  }
-  // Flare: low over the strip, wings level and nose eased up for touchdown.
-  if (landing && state.pos.z > RUNWAY_END.z0 - 240 && state.pos.y < 17) {
-    return {
-      roll: 0,
-      pitch: clamp((-0.035 - state.pitch) * 2.4, -1, 1),
-      throttle: clamp((56 - state.speed) / 18, -1, 1),
-      boost: false,
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  const dx = target.x - state.pos.x;
-  const dy = target.y - state.pos.y;
-  const dz = target.z - state.pos.z;
-  const desiredYaw = Math.atan2(dx, dz);
-  let yawErr = desiredYaw - state.yaw;
-  while (yawErr > Math.PI) yawErr -= Math.PI * 2;
-  while (yawErr < -Math.PI) yawErr += Math.PI * 2;
-  const dist = Math.max(60, Math.hypot(dx, dz));
-  const desiredPitch = clamp(Math.atan2(dy, dist), -0.45, 0.5);
-  // Speed control on final: hold ~58 (a gentle touchdown), never stall.
-  const desiredSpeed = landing ? (state.pos.z < RUNWAY_END.z0 - 1100 ? 82 : 58) : 130;
-  const wobbleR = sloppy ? Math.sin(state.elapsed * 0.9) * (landing ? 0.16 : 0.5) : 0;
-  const wobbleP = sloppy ? Math.sin(state.elapsed * 1.15 + 1) * (landing ? 0.14 : 0.45) : 0;
-  return {
-    roll: clamp(yawErr * (landing ? 1.15 : 1.7) + wobbleR, -1, 1),
-    pitch: clamp((desiredPitch - state.pitch) * 2.4 + wobbleP, -1, 1),
-    throttle: clamp(((sloppy ? Math.min(desiredSpeed, 96) : desiredSpeed) - state.speed) / 18, -1, 1),
-    boost: !sloppy && !landing && Math.abs(yawErr) < 0.12 && dist > 420,
-  };
-}
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function smoothstep(a, b, v) { var t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+  function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+  function dist3(a, b) { var dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z; return Math.sqrt(dx * dx + dy * dy + dz * dz); }
 
-// What the HUD arrow points at: active ring, else the runway threshold.
-function navTarget(state) {
-  if (state.activeRing < RING_COUNT) {
-    const r = state.rings[state.activeRing];
-    return { x: r.x, y: r.y, z: r.z, label: `RING ${r.i + 1}` };
+  /* ---------- course generation (seeded, deterministic) ---------- */
+  function buildCourse(seed) {
+    var rng = mulberry32(seed);
+    var rings = [], cells = [], islands = [], clouds = [];
+    var x = 0;
+    for (var i = 0; i < 12; i++) {
+      var z = 950 + i * 525 + (rng() - 0.5) * 70;
+      var swing = (i % 2 === 0 ? 1 : -1) * (82 + rng() * 92);
+      if (i >= 9) swing *= (11 - i) / 3;            /* taper onto final approach */
+      x = clamp(x * 0.22 + swing, -280, 280);
+      if (i === 11) x = 0;
+      var y = 118 + rng() * 62;
+      if (i >= 9) y = [104, 88, 72][i - 9];
+      rings.push({ x: x, y: y, z: z, index: i });
+    }
+    for (var c = 0; c < 11; c++) {
+      var a = rings[c], b = rings[c + 1];
+      cells.push({
+        x: (a.x + b.x) / 2 + (rng() - 0.5) * 90,
+        y: (a.y + b.y) / 2 + (rng() - 0.5) * 36,
+        z: (a.z + b.z) / 2, taken: false, index: c
+      });
+    }
+    var endZ = rings[11].z + 1150;
+    for (var k = 0; k < 30; k++) {
+      islands.push({
+        x: (rng() - 0.5) * 5600, z: -900 + rng() * (endZ + 1800),
+        r: 520 + rng() * 760, h: 42 + rng() * 104, phase: rng() * 6.28
+      });
+    }
+    for (var n = 0; n < 44; n++) {
+      clouds.push({
+        x: (rng() - 0.5) * 4200, y: 215 + rng() * 150,
+        z: -500 + rng() * (endZ + 900), w: 150 + rng() * 260, seed: rng()
+      });
+    }
+    var start = { x: 0, z: 0, len: 780, wid: 66, name: '09' };
+    var finalRwy = { x: 0, z: rings[11].z + 1120, len: 860, wid: 70, name: '18' };
+    var controls = [{ x: 0, y: 12, z: -320 }];
+    rings.forEach(function (r) { controls.push({ x: r.x, y: r.y, z: r.z }); });
+    controls.push({ x: 0, y: 76, z: finalRwy.z - 680 });
+    controls.push({ x: 0, y: 10, z: finalRwy.z - 140 });
+    /* arc lengths along the control polyline (rival + progress) */
+    var cum = [0];
+    for (var s = 1; s < controls.length; s++) cum.push(cum[s - 1] + dist3(controls[s], controls[s - 1]));
+    /* ring normals from neighbouring controls */
+    rings.forEach(function (r, i2) {
+      var p = controls[i2], q = controls[i2 + 2];
+      var dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
+      var m = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+      r.nx = dx / m; r.ny = dy / m; r.nz = dz / m;
+    });
+    return {
+      seed: seed, rings: rings, cells: cells, islands: islands, clouds: clouds,
+      start: start, final: finalRwy, controls: controls, cum: cum,
+      totalLen: cum[cum.length - 1], endZ: endZ
+    };
   }
-  return { x: RUNWAY_END.x, y: 10, z: RUNWAY_END.z0 + 200, label: 'RUNWAY 18' };
-}
 
-return { DIFFICULTIES, RING_COUNT, RUNWAY_START, RUNWAY_END, makeRng, buildWorld,
-  terrainHeight, buildCourse, newGame, headingVector, step, grade,
-  autopilotInput, navTarget };
-})();
+  function courseXAt(course, z) {
+    var cs = course.controls;
+    if (z <= cs[0].z) return cs[0].x;
+    for (var i = 1; i < cs.length; i++) {
+      if (z <= cs[i].z) {
+        var t = (z - cs[i - 1].z) / Math.max(1, cs[i].z - cs[i - 1].z);
+        return lerp(cs[i - 1].x, cs[i].x, clamp(t, 0, 1));
+      }
+    }
+    return cs[cs.length - 1].x;
+  }
+
+  function hash2(x, z) {
+    var h = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+    return h - Math.floor(h);
+  }
+  function valueNoise(x, z) {
+    var xi = Math.floor(x), zi = Math.floor(z), xf = x - xi, zf = z - zi;
+    var u = xf * xf * (3 - 2 * xf), v = zf * zf * (3 - 2 * zf);
+    return lerp(lerp(hash2(xi, zi), hash2(xi + 1, zi), u),
+                lerp(hash2(xi, zi + 1), hash2(xi + 1, zi + 1), u), v);
+  }
+
+  function runwayPad(course, x, z) {
+    var pads = [course.start, course.final];
+    for (var i = 0; i < pads.length; i++) {
+      var p = pads[i];
+      if (Math.abs(x - p.x) < p.wid * 1.9 && Math.abs(z - p.z) < p.len * 0.72) return true;
+    }
+    return false;
+  }
+
+  function terrainHeight(course, x, z) {
+    var h = 0;
+    for (var i = 0; i < course.islands.length; i++) {
+      var isl = course.islands[i];
+      var dx = x - isl.x, dz = z - isl.z;
+      var d2 = (dx * dx + dz * dz) / (isl.r * isl.r);
+      if (d2 < 4) {
+        var bump = isl.h * Math.exp(-d2 * 1.65) *
+          (0.72 + 0.5 * valueNoise(x * 0.004 + isl.phase, z * 0.004));
+        if (bump > h) h = bump;
+      }
+    }
+    h += valueNoise(x * 0.011, z * 0.011) * 7 * smoothstep(4, 40, h);
+    /* keep the course corridor low so the slalom reads over water/low land */
+    if (z > -700 && z < course.endZ + 700) {
+      var off = Math.abs(x - courseXAt(course, z));
+      h *= 0.06 + 0.94 * smoothstep(150, 560, off);
+    }
+    if (runwayPad(course, x, z)) h = Math.min(h, 6);
+    return h < 1.6 ? 0 : h;
+  }
+
+  function onRunway(course, pos, which) {
+    var p = which === 'final' ? course.final : course.start;
+    return Math.abs(pos.x - p.x) <= p.wid / 2 && Math.abs(pos.z - p.z) <= p.len / 2;
+  }
+
+  function progressAt(course, pos) {
+    var best = 0, bestD = 1e18;
+    for (var i = 1; i < course.controls.length; i++) {
+      var a = course.controls[i - 1], b = course.controls[i];
+      var abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+      var t = clamp(((pos.x - a.x) * abx + (pos.y - a.y) * aby + (pos.z - a.z) * abz) /
+        Math.max(1, abx * abx + aby * aby + abz * abz), 0, 1);
+      var px = a.x + abx * t, py = a.y + aby * t, pz = a.z + abz * t;
+      var d = (pos.x - px) * (pos.x - px) + (pos.y - py) * (pos.y - py) + (pos.z - pz) * (pos.z - pz);
+      if (d < bestD) { bestD = d; best = course.cum[i - 1] + (course.cum[i] - course.cum[i - 1]) * t; }
+    }
+    return best;
+  }
+  function pointAt(course, s) {
+    s = clamp(s, 0, course.totalLen);
+    var i = 1;
+    while (i < course.cum.length - 1 && course.cum[i] < s) i++;
+    var a = course.controls[i - 1], b = course.controls[i];
+    var t = (s - course.cum[i - 1]) / Math.max(1, course.cum[i] - course.cum[i - 1]);
+    return {
+      x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t),
+      heading: Math.atan2(b.x - a.x, b.z - a.z)
+    };
+  }
+
+  /* ---------- state ---------- */
+  function create(diffId, seed) {
+    var diff = DIFF[diffId] || DIFF.cadet;
+    var course = buildCourse(seed == null ? 20261219 : seed);
+    return {
+      diff: diff, course: course, seed: course.seed,
+      status: 'flying',           /* flying | landed | crashed | timeout */
+      pos: { x: 0, y: 9, z: -280 }, prev: { x: 0, y: 9, z: -280 },
+      heading: 0, pitch: 0, bank: 0, speed: 0, throttle: 0,
+      burner: false, energy: 100, hull: 100, onGround: true, airborne: false,
+      timeLeft: diff.time, elapsed: 0, score: 0, combo: 0, bestCombo: 0,
+      nextRing: 0, ringResults: [], perfects: 0, passed: 0, cellsGot: 0,
+      wind: 0, stall: false, assistUsed: false, landingQuality: 0,
+      rivalS: 0, rivalPos: pointAt(course, 0), progress: 0, grade: null,
+      events: [], banner: '', bannerT: 0, touchdownSink: 0
+    };
+  }
+
+  function emit(st, type, text, points) {
+    st.events.push({ type: type, text: text, points: points || 0 });
+    if (text) { st.banner = text; st.bannerT = 2.2; }
+  }
+
+  function computeGrade(st) {
+    var pts = 0;
+    pts += (st.passed / 12) * 44;
+    pts += (st.perfects / 12) * 18;
+    pts += clamp(st.hull, 0, 100) * 0.14;
+    pts += st.landingQuality * 16;
+    pts += clamp(st.timeLeft / st.diff.time, 0, 1) * 8;
+    var g;
+    if (pts >= 76 && st.passed === 12 && st.hull >= 70 && st.landingQuality >= 0.7 && !st.assistUsed) g = 'S';
+    else if (pts >= 70) g = 'A';
+    else if (pts >= 55) g = 'B';
+    else if (pts >= 38) g = 'C';
+    else g = 'D';
+    if (st.assistUsed && g === 'S') g = 'A';       /* assist can never take S */
+    if (st.status !== 'landed' && (g === 'S' || g === 'A')) g = 'B';
+    st.gradePoints = Math.round(pts);
+    return g;
+  }
+
+  /* ---------- physics step ---------- */
+  function stepOnce(st, input, dt) {
+    var diff = st.diff, course = st.course;
+    st.elapsed += dt;
+    if (st.bannerT > 0) st.bannerT -= dt;
+    if (input.throttleSet != null) st.throttle = clamp(input.throttleSet, 0, 1);
+    else st.throttle = clamp(st.throttle + (input.throttleDelta || 0) * dt * 0.75, 0, 1);
+
+    st.burner = !!(input.burner && st.energy > 0.5 && !st.onGround);
+    if (st.burner) st.energy = Math.max(0, st.energy - 15 * dt);
+    else st.energy = Math.min(100, st.energy + 3 * dt);
+
+    var targetSpeed = 30 + st.throttle * 88 + (st.burner ? 44 : 0);
+    var spool = st.burner ? 0.6 : 0.38;
+    st.speed += (targetSpeed - st.speed) * Math.min(1, spool * dt * 2.2);
+    st.speed -= Math.sin(st.pitch) * 20 * dt;
+    st.speed = clamp(st.speed, 0, 185);
+
+    /* wind gust: two detuned sines, stronger on harder difficulties */
+    var ph = (st.seed % 97) * 0.37;
+    st.wind = diff.wind * (Math.sin(st.elapsed * 0.63 + ph) + 0.55 * Math.sin(st.elapsed * 1.71 + ph * 2)) / 1.55;
+
+    var steerX = clamp(input.steerX || 0, -1, 1);
+    var steerY = clamp(input.steerY || 0, -1, 1);
+    var bankTarget = st.onGround ? steerX * 0.12 : steerX * 1.16;
+    st.bank += (bankTarget - st.bank) * Math.min(1, dt * 4.2);
+    var pitchTarget = steerY * 0.5;
+    if (st.onGround && st.speed < 52) pitchTarget = Math.min(pitchTarget, 0);
+    st.pitch += (pitchTarget - st.pitch) * Math.min(1, dt * 3.8);
+    st.pitch = clamp(st.pitch, -0.62, 0.58);
+
+    if (st.onGround) st.heading += steerX * dt * 0.3 * clamp(st.speed / 60, 0, 1);
+    else st.heading += Math.sin(st.bank) * dt * 1.68 * (62 / Math.max(44, st.speed));
+    st.heading = wrapAngle(st.heading);
+
+    st.stall = !st.onGround && st.speed < 45;
+    if (st.stall) st.pitch -= dt * 0.35;           /* nose drops in the stall */
+
+    st.prev = { x: st.pos.x, y: st.pos.y, z: st.pos.z };
+    var horiz = Math.cos(st.pitch) * st.speed;
+    var vy = Math.sin(st.pitch) * st.speed;
+    if (!st.onGround && st.speed < 58) vy -= (58 - st.speed) * 0.22;
+    if (st.stall) vy -= (45 - st.speed) * 0.5;
+    st.vy = vy;
+    st.pos.x += Math.sin(st.heading) * horiz * dt + (st.onGround ? 0 : st.wind * dt);
+    st.pos.z += Math.cos(st.heading) * horiz * dt;
+    if (!st.onGround) st.pos.y += vy * dt;
+    st.pos.y = Math.min(st.pos.y, 420);
+
+    var groundH = terrainHeight(course, st.pos.x, st.pos.z);
+
+    if (st.onGround) {
+      st.pos.y = groundH + 3;
+      var onStrip = onRunway(course, st.pos, 'start') || onRunway(course, st.pos, 'final');
+      if (st.pitch > 0.07 && st.speed > 54) {
+        st.onGround = false;
+        if (!st.airborne) { st.airborne = true; emit(st, 'takeoff', 'AIRBORNE'); }
+      } else if (!onStrip && groundH < 2 && st.speed > 30) {
+        st.onGround = false;                        /* rolled off into the air/sea */
+      } else if (!onStrip && st.speed > 26 && groundH > 14) {
+        return crash(st, 'RAN OFF THE STRIP');
+      }
+    } else if (st.pos.y <= groundH + 3) {
+      return touchdown(st, groundH);
+    }
+
+    /* ring crossing */
+    if (st.nextRing < 12 && !st.onGround) {
+      var ring = course.rings[st.nextRing];
+      var dPrev = (st.prev.x - ring.x) * ring.nx + (st.prev.y - ring.y) * ring.ny + (st.prev.z - ring.z) * ring.nz;
+      var dNow = (st.pos.x - ring.x) * ring.nx + (st.pos.y - ring.y) * ring.ny + (st.pos.z - ring.z) * ring.nz;
+      if (dPrev < 0 && dNow >= 0) scoreRing(st, ring);
+    }
+    /* energy cells */
+    for (var i = 0; i < course.cells.length; i++) {
+      var cell = course.cells[i];
+      if (!cell.taken && dist3(st.pos, cell) < 32) {
+        cell.taken = true; st.cellsGot++;
+        st.energy = Math.min(100, st.energy + 38);
+        var cp = Math.round(150 * diff.mult);
+        st.score += cp;
+        emit(st, 'cell', 'ENERGY CELL +' + cp, cp);
+      }
+    }
+
+    /* rival ace on a fixed pace along the course */
+    if (st.elapsed > 2.5) st.rivalS += diff.rival * (1 + 0.035 * Math.sin(st.elapsed * 0.4)) * dt;
+    st.rivalPos = pointAt(course, st.rivalS);
+    st.progress = progressAt(course, st.pos);
+
+    if (st.airborne && st.status === 'flying') {
+      st.timeLeft -= dt;
+      if (st.timeLeft <= 0) {
+        st.timeLeft = 0; st.status = 'timeout';
+        st.grade = computeGrade(st);
+        emit(st, 'timeout', 'TIME EXPIRED');
+      }
+    }
+  }
+
+  function scoreRing(st, ring) {
+    var dx = st.pos.x - ring.x, dy = st.pos.y - ring.y, dz = st.pos.z - ring.z;
+    var along = dx * ring.nx + dy * ring.ny + dz * ring.nz;
+    var rx = dx - along * ring.nx, ry = dy - along * ring.ny, rz = dz - along * ring.nz;
+    var radial = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    var R = st.diff.ringR, kind, base;
+    if (radial <= R * 0.52) { kind = 'perfect'; base = 1000; }
+    else if (radial <= R) { kind = 'pass'; base = 620; }
+    else if (radial <= R * 1.2) { kind = 'scrape'; base = 260; }
+    else { kind = 'miss'; base = 0; }
+    st.ringResults[ring.index] = kind;
+    st.nextRing++;
+    if (kind === 'perfect' || kind === 'pass') {
+      st.combo++; st.bestCombo = Math.max(st.bestCombo, st.combo);
+      st.passed++; if (kind === 'perfect') st.perfects++;
+    } else if (kind === 'scrape') {
+      st.combo = 0; st.passed++; st.hull = Math.max(0, st.hull - 7);
+    } else st.combo = 0;
+    var pts = Math.round(base * (1 + Math.min(st.combo, 10) * 0.08) * st.diff.mult);
+    st.score += pts;
+    var label = { perfect: 'PERFECT', pass: 'RING ' + (ring.index + 1) + ' CLEAR', scrape: 'RIM SCRAPE', miss: 'RING MISSED' }[kind];
+    emit(st, kind, label + (pts ? ' +' + pts : ''), pts);
+    if (st.hull <= 0) crash(st, 'HULL GONE');
+  }
+
+  function touchdown(st, groundH) {
+    var sink = -(st.vy || 0);
+    st.touchdownSink = sink;
+    var headErr = Math.abs(wrapAngle(st.heading));
+    var gentle = sink < 17 && st.speed < 112 && Math.abs(st.bank) < 0.5 && headErr < 0.4;
+    if (onRunway(st.course, st.pos, 'final') && gentle) {
+      st.pos.y = groundH + 3; st.onGround = true; st.status = 'landed';
+      var center = 1 - clamp(Math.abs(st.pos.x - st.course.final.x) / (st.course.final.wid / 2), 0, 1);
+      st.landingQuality = clamp(
+        0.45 * (1 - clamp(sink / 17, 0, 1)) +
+        0.3 * (1 - clamp(Math.abs(st.speed - 64) / 48, 0, 1)) +
+        0.25 * center, 0, 1);
+      var bonus = Math.round(st.timeLeft * 10 * st.diff.mult);
+      st.score += bonus;
+      st.grade = computeGrade(st);
+      emit(st, 'landed', 'TOUCHDOWN — RUNWAY 18', bonus);
+    } else if (onRunway(st.course, st.pos, 'start') && gentle) {
+      st.pos.y = groundH + 3; st.onGround = true; st.pitch = 0;
+      emit(st, 'touchgo', 'TOUCH AND GO');
+    } else {
+      crash(st, groundH < 2 ? 'DITCHED IN THE SEA' : 'TERRAIN STRIKE');
+    }
+  }
+  function crash(st, why) {
+    if (st.status !== 'flying') return;
+    st.status = 'crashed'; st.hull = 0; st.crashWhy = why;
+    st.grade = computeGrade(st);
+    emit(st, 'crash', why);
+  }
+
+  function step(st, input, dt) {
+    if (st.status !== 'flying') {
+      /* rollout / wreck settle: bleed speed, keep banner clock honest */
+      st.speed = Math.max(0, st.speed - dt * 26);
+      if (st.bannerT > 0) st.bannerT -= dt;
+      st.pos.x += Math.sin(st.heading) * st.speed * dt;
+      st.pos.z += Math.cos(st.heading) * st.speed * dt;
+      var g = terrainHeight(st.course, st.pos.x, st.pos.z);
+      st.pos.y = Math.max(g + 3, st.pos.y - dt * 8);
+      st.pitch *= (1 - Math.min(1, dt * 2));
+      st.bank *= (1 - Math.min(1, dt * 2));
+      return st;
+    }
+    var n = Math.max(1, Math.ceil(dt / (1 / 60)));
+    var h = dt / n;
+    for (var i = 0; i < n && st.status === 'flying'; i++) stepOnce(st, input || {}, h);
+    return st;
+  }
+
+  /* ---------- autopilot (clean demo/test pilot + sloppy assist) ---------- */
+  function autopilot(st, mode) {
+    var assist = mode === 'assist';
+    var course = st.course;
+    var input = { steerX: 0, steerY: 0, throttleSet: 1, burner: false };
+    if (st.onGround) {
+      input.steerX = clamp(-st.pos.x * 0.04, -0.6, 0.6);
+      input.steerY = st.speed > 56 ? 0.62 : 0;
+      input.throttleSet = st.status === 'landed' ? 0 : 1;
+      return input;
+    }
+    var cruise = { cadet: 108, ace: 97, storm: 87 }[st.diff.id];
+    var target, targetSpeed = assist ? cruise - 6 : cruise, finalPhase = false;
+    if (st.nextRing < 12) {
+      var ring = course.rings[st.nextRing];
+      var off = assist ? st.diff.ringR * 0.58 : 0;
+      target = {
+        x: ring.x + Math.sin(ring.index * 2.3) * off,
+        y: ring.y + (assist ? Math.cos(ring.index * 1.7) * off * 0.5 : 0),
+        z: ring.z
+      };
+      /* aim a touch beyond the gate so the line runs through its centre */
+      if (!assist) target = { x: ring.x + ring.nx * 95, y: ring.y + ring.ny * 95, z: ring.z + ring.nz * 95 };
+    } else {
+      var f = course.final;
+      var approach = { x: 0, y: 80, z: f.z - 700 };
+      if (st.pos.z < approach.z - 60) { target = approach; targetSpeed = 84; }
+      else {
+        finalPhase = true;
+        target = { x: assist ? 15 : 0, y: 9, z: f.z + 280 };
+        targetSpeed = assist ? 78 : 68;
+      }
+    }
+    var dx = target.x - st.pos.x, dz = target.z - st.pos.z;
+    var desiredHeading = Math.atan2(dx, dz) - st.wind / Math.max(60, st.speed);
+    var err = wrapAngle(desiredHeading - st.heading);
+    input.steerX = clamp(err * 3.6 - st.bank * 0.45, -1, 1);
+    var dist = Math.max(60, Math.sqrt(dx * dx + dz * dz));
+    var desiredClimb = clamp((target.y - st.pos.y) * 0.5, -22, 22);
+    if (finalPhase) {
+      /* glide slope to the touchdown point, then a committed flare */
+      var glideY = 9 + Math.max(0, (course.final.z - 170) - st.pos.z) * 0.085;
+      desiredClimb = clamp((glideY - st.pos.y) * 0.55, -13, 6);
+      if (st.pos.y < 15) desiredClimb = -3.6;
+      if (st.pos.z > course.final.z - 170) desiredClimb = -5.5;
+    }
+    var desiredPitch = Math.asin(clamp(desiredClimb / Math.max(50, st.speed), -0.5, 0.5));
+    input.steerY = clamp(desiredPitch / 0.5, -1, 1);
+    if (finalPhase && st.pos.y < 15) targetSpeed = 60;
+    input.throttleSet = clamp((targetSpeed - 30) / 88, 0, 1);
+    if (finalPhase && st.pos.y < 13) input.throttleSet = 0.3;
+    input.burner = !assist && !finalPhase && Math.abs(err) < 0.22 &&
+      st.speed < targetSpeed - 6 && st.energy > 26 && dist > 320;
+    return input;
+  }
+
+  global.Sim = {
+    DIFF: DIFF, create: create, step: step, autopilot: autopilot,
+    terrainHeight: terrainHeight, courseXAt: courseXAt, onRunway: onRunway,
+    pointAt: pointAt, progressAt: progressAt, mulberry32: mulberry32,
+    clamp: clamp, lerp: lerp, wrapAngle: wrapAngle
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
